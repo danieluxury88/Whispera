@@ -113,6 +113,9 @@ fn crop_png(bytes: &[u8], monitor: Region, region: Region) -> Result<Vec<u8>, St
     Ok(png)
 }
 pub fn rounded_png(bytes: &[u8], scale: f64) -> Result<Vec<u8>, String> {
+    rgba_png(&rounded_image(bytes, scale)?)
+}
+pub(crate) fn rounded_image(bytes: &[u8], scale: f64) -> Result<image::RgbaImage, String> {
     let mut image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?.into_rgba8();
     let (width, height) = image.dimensions();
@@ -140,18 +143,41 @@ pub fn rounded_png(bytes: &[u8], scale: f64) -> Result<Vec<u8>, String> {
             }
         }
     }
+    Ok(image)
+}
+pub(crate) fn rgba_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let (width,height)=image.dimensions();
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
         .write_image(image.as_raw(), width, height, image::ExtendedColorType::Rgba8)
         .map_err(|e| e.to_string())?;
     Ok(png)
 }
-/// Keep the frozen desktop uncompressed. Only the selected rectangle becomes PNG.
+/// The frozen desktop stays uncompressed in memory; previews sent to the webviews are PNG.
 pub struct FrozenFrame {
     region: Region,
     bgra: Vec<u8>,
+    /// The selector and the editor show the same frozen monitor: encode it once.
+    preview: std::sync::OnceLock<Vec<u8>>,
 }
 impl FrozenFrame {
+    /// Lossless preview for the selector and the editor. A desktop is mostly flat UI and text,
+    /// so a fast PNG is ~40x smaller than the raw BMP (3440x1440: 20 MB -> ~0.5 MB). Moving
+    /// 20 MB into each webview cost more than encoding. Falls back to BMP if encoding fails.
+    pub fn preview(&self) -> Vec<u8> { self.preview.get_or_init(|| self.encode_preview()).clone() }
+    fn encode_preview(&self) -> Vec<u8> {
+        let mut rgb = Vec::with_capacity(self.bgra.len() / 4 * 3);
+        for pixel in self.bgra.chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        let mut png = Vec::new();
+        match PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+            .write_image(&rgb, self.region.width, self.region.height, image::ExtendedColorType::Rgb8)
+        {
+            Ok(()) => png,
+            Err(_) => self.preview_bmp(),
+        }
+    }
     pub fn preview_bmp(&self) -> Vec<u8> {
         // Top-down 32-bit BI_RGB: browsers can display this without PNG compression.
         let mut bmp = Vec::with_capacity(54 + self.bgra.len());
@@ -253,11 +279,11 @@ pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
             return Err("No se pudieron leer todos los pixeles".into());
         }
     }
-    Ok(FrozenFrame { region, bgra: bytes })
+    Ok(FrozenFrame { region, bgra: bytes, preview: Default::default() })
 }
 #[cfg(target_os = "macos")]
 pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
-    Ok(FrozenFrame { region, bgra: macos::snapshot(region, false)? })
+    Ok(FrozenFrame { region, bgra: macos::snapshot(region, false)?, preview: Default::default() })
 }
 #[cfg(target_os = "macos")]
 pub fn png_with_ink(region: Region, ink: bool) -> Result<Vec<u8>, String> {
@@ -300,7 +326,7 @@ mod tests {
     fn raw_frozen_frame_preserves_pixel_order_and_crop_exactly() {
         let region = Region { x: -3, y: -2, width: 3, height: 2, ..Default::default() };
         let bgra = vec![1,2,3,0, 4,5,6,0, 7,8,9,0, 10,11,12,0, 13,14,15,0, 16,17,18,0];
-        let frame = FrozenFrame { region, bgra };
+        let frame = FrozenFrame { region, bgra, preview: Default::default() };
         let bmp = frame.preview_bmp();
         assert_eq!(&bmp[..2], b"BM");
         assert_eq!(bmp.len(), 54 + 24);
@@ -312,6 +338,17 @@ mod tests {
         assert!(frame.crop_png(Region { x: -4, y: -1, width: 2, height: 1, ..Default::default() }).is_err());
         assert!(frame.crop_png(Region { x: -2, y: -1, width: 3, height: 1, ..Default::default() }).is_err());
         assert!(frame.crop_png(Region { x: -2, y: -1, width: 0, height: 1, ..Default::default() }).is_err());
+    }
+    #[test]
+    fn preview_is_a_lossless_opaque_png_of_the_frozen_pixels() {
+        // GDI leaves alpha at 0; the preview must still be fully opaque and pixel exact.
+        let region = Region { x: -3, y: -2, width: 3, height: 2, ..Default::default() };
+        let bgra = vec![1,2,3,0, 4,5,6,0, 7,8,9,0, 10,11,12,0, 13,14,15,0, 16,17,18,0];
+        let preview = FrozenFrame { region, bgra, preview: Default::default() }.preview();
+        assert_eq!(&preview[..8], b"\x89PNG\r\n\x1a\n");
+        let decoded = image::load_from_memory(&preview).unwrap().into_rgba8();
+        assert_eq!((decoded.width(), decoded.height()), (3, 2));
+        assert_eq!(decoded.as_raw(), &[3,2,1,255, 6,5,4,255, 9,8,7,255, 12,11,10,255, 15,14,13,255, 18,17,16,255]);
     }
     #[test]
     #[cfg(windows)]

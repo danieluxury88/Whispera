@@ -1,8 +1,10 @@
-export function installNativeMock({kind='video',width=640,height=480,scale=1,setupComplete=true,selectionPhase,frozenImage,adjustable=false,windowLabel}={}) {
+export function installNativeMock({kind='video',width=640,height=480,scale=1,setupComplete=true,selectionPhase,frozenImage,adjustable=false,windowLabel,whatsNew=false}={}) {
   const view=new URLSearchParams(location.search).get('view');
   const label=windowLabel??(view==='screen-select'?'screen-select-0':view==='screen-freeze'?'screen-freeze-0':view?.startsWith('screen-')?view:'main');
   window.updateStatus={currentVersion:'0.2.15',version:null,notes:'',phase:'idle',downloaded:0,total:null,error:''};
   window.readerStatus={supported:true,phase:"idle",voices:[{id:"fixture-es",name:"Voz de prueba",language:"es-ES"}]};
+  // The What's new card opens by itself for an unseen version; only its own suite wants that.
+  if(!whatsNew){try{localStorage.setItem('whispera.whatsNew.seen',window.updateStatus.currentVersion);}catch{}}
   window.calls=[]; const callbacks=new Map(), listeners=new Map();let next=1;
   window.videoPreferences={audio:'none',hotkey:'Control+Shift+F9',image_hotkey:'Control+Shift+F10',frame_color:'#ffffff',image_auto_copy:false};
   window.voiceShortcut='Alt+KeyZ';
@@ -15,11 +17,23 @@ export function installNativeMock({kind='video',width=640,height=480,scale=1,set
   window.__TAURI_INTERNALS__={
     metadata:{currentWindow:{label},currentWebview:{label}},
     transformCallback:callback=>{const id=next++;callbacks.set(id,callback);return id;},
-    invoke:async(command,args={})=>{
+    invoke:async(command,args={},options={})=>{
+      if(command==='screen_image_export_binary'){
+        if(!(args instanceof ArrayBuffer))throw Error('Expected binary image body');
+        window.binaryExportCount=(window.binaryExportCount??0)+1;
+        const headers=new Headers(options.headers);
+        args={id:headers.get('x-whispera-session'),action:headers.get('x-whispera-action'),bytes:Array.from(new Uint8Array(args))};
+        command='screen_image_export';
+      }
       window.calls.push({command,args});
       if(command==='reader_status')return window.readerStatus;
       if(command==='reader_speak'){if(window.readerFailure)throw Error('Terminá el dictado antes de leer.');window.readerStatus={...window.readerStatus,phase:'speaking'};return window.readerStatus;}
       if(command==='reader_control'){window.readerStatus={...window.readerStatus,phase:args.action==='pause'?'paused':args.action==='resume'?'speaking':'idle'};return window.readerStatus;}
+      if(command==='screen_overlay_customize'){
+        window.captureDock??={zoom:1,compact:false};
+        if(args.action==='configure')for(const key of ['zoom','compact','horizontal'])if(args[key]!==undefined)window.captureDock[key]=args[key];
+        return {...window.captureDock};
+      }
       if(command==='plugin:event|listen'){const id=next++;listeners.set(id,args);return id;}
       if(command==='plugin:event|unlisten')return;
       if(command==='replay_preferences')return{enabled:false,seconds:60,audio:'none',folder:'',hotkey:''};
@@ -42,6 +56,8 @@ export function installNativeMock({kind='video',width=640,height=480,scale=1,set
       if(command==='read_rules')return [];
       if(command==='screen_recent')return[{id:'recent-1',kind:'image',created_at:'2026-10-02T00:00:00Z',path:'test.png'}];
       if(command==='screen_selection_kind')return kind;
+      if(command==='screen_monitors')return [{index:0,name:'Principal',width:1920,height:1080},{index:1,name:'Secundaria',width:2560,height:1440}];
+      if(command==='screen_start_monitor'){window.videoStatus.phase='recording';return;}
       if(command==='screen_selection_image')return frozenImage?new Uint8Array(frozenImage).buffer:new ArrayBuffer(0);
       if(command==='screen_frozen_state')return kind==='image'&&['selecting','editing'].includes(window.videoStatus.phase)?1:null;
       if(command==='screen_preferences')return window.videoPreferences;

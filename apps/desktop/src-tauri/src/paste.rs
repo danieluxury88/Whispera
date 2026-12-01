@@ -27,6 +27,20 @@ mod platform {
         pid: u32,
         field: Option<u64>,
     }
+    pub fn prefers_video_path(target: Target) -> bool {
+        use windows::{core::PWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION}}};
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(HWND(target.hwnd as _), Some(&mut pid));
+            if pid != target.pid { return false; }
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false; };
+            let mut buffer = [0u16; 32768];
+            let mut size = buffer.len() as u32;
+            let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size);
+            let _ = CloseHandle(process);
+            result.is_ok() && super::path_only_video_app(&String::from_utf16_lossy(&buffer[..size as usize]))
+        }
+    }
     // WebView/Electron child controls can belong to a renderer process. Window
     // ancestry, rather than the child's PID, proves it is still our original field.
     unsafe fn field_belongs_to(hwnd: HWND, focus: HWND) -> bool {
@@ -56,6 +70,11 @@ mod platform {
             if let Some(field) = tracked {
                 info.hwndFocus = HWND(field.focus as _);
             }
+            // Store/UWP frames host their input in another process and report no
+            // focused control; the top-level window is then the paste target.
+            if info.hwndFocus.0.is_null() {
+                info.hwndFocus = hwnd;
+            }
             if !field_belongs_to(hwnd, info.hwndFocus) {
                 return None;
             }
@@ -82,15 +101,6 @@ mod platform {
                 return Err(
                     "El destino original ya no existe. Texto conservado en el portapapeles.".into(),
                 );
-            }
-            if target.focus != 0 && target.field.is_none() {
-                let focus = HWND(target.focus as _);
-                if !field_belongs_to(hwnd, focus) {
-                    return Err(
-                        "El campo original ya no existe. No se pego en otro campo; texto copiado."
-                            .into(),
-                    );
-                }
             }
             // The stop shortcut is handled on key-down. Do not turn Ctrl+V into
             // Alt+Ctrl+V (or release a physical key on the user's behalf).
@@ -130,7 +140,7 @@ mod platform {
             if let Some(field) = target.field {
                 let _ = crate::paste_focus::focus(field, true);
             }
-            for _ in 0..8 {
+            for attempt in 0..10 {
                 if GetForegroundWindow() == hwnd {
                     // Allow the app to process activation before submitting input.
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -141,25 +151,33 @@ mod platform {
                     if GetForegroundWindow() != hwnd || modifiers_down() {
                         continue;
                     }
-                    if target.field.is_none() && !field_belongs_to(hwnd, focus) {
-                        return Err(
-                            "El campo original ya no existe. Texto conservado en el portapapeles."
-                                .into(),
-                        );
+                    // First try the exact original field. If it cannot be restored
+                    // (another browser tab, a re-rendered editor), paste into the
+                    // field that is focused now, but only inside the same window.
+                    let exact = attempt < 5;
+                    if GetGUIThreadInfo(thread, &mut info).is_err() {
+                        continue;
                     }
-                    if GetGUIThreadInfo(thread, &mut info).is_err()
-                        || (target.field.is_none() && info.hwndFocus != focus)
-                        || !field_belongs_to(hwnd, info.hwndFocus)
-                    {
+                    if info.hwndFocus.0.is_null() {
+                        info.hwndFocus = hwnd;
+                    }
+                    if !field_belongs_to(hwnd, info.hwndFocus) {
                         // Activation of a renderer can lag behind the top-level
                         // window. Retry readiness, never the actual Ctrl+V.
                         continue;
                     }
-                    if target
-                        .field
-                        .is_some_and(|field| !crate::paste_focus::focus(field, false))
-                    {
+                    if exact && target.field.is_none() && info.hwndFocus != focus && field_belongs_to(hwnd, focus) {
                         continue;
+                    }
+                    if let Some(field) = target.field {
+                        // The pre-loop restore can run before activation completes;
+                        // restore again now that this window is in front.
+                        if !crate::paste_focus::focus(field, false)
+                            && !crate::paste_focus::focus(field, true)
+                            && exact
+                        {
+                            continue;
+                        }
                     }
                     if GetForegroundWindow() != hwnd || modifiers_down() {
                         continue;
@@ -259,3 +277,20 @@ mod platform {
 }
 #[cfg(target_os = "windows")]
 pub use platform::*;
+
+// Do not infer file support from a window title or alter pastes in other IDEs.
+fn path_only_video_app(executable: &str) -> bool {
+    executable.rsplit(['/', '\\']).next().is_some_and(|name| name.eq_ignore_ascii_case("antigravity.exe"))
+}
+#[cfg(target_os = "macos")]
+pub fn prefers_video_path(_target: Target) -> bool { false }
+
+#[cfg(test)]
+mod video_path_tests {
+    #[test]
+    fn matches_only_known_executable() {
+        assert!(super::path_only_video_app(r"C:\Apps\Antigravity\Antigravity.exe"));
+        assert!(!super::path_only_video_app(r"C:\Antigravity\Codex.exe"));
+        assert!(!super::path_only_video_app("Code.exe"));
+    }
+}

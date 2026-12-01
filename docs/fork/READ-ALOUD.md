@@ -1,6 +1,8 @@
-# Local reading preview — 0.3.0-readaloud.1
+# Whispera fork — 0.3.0-readaloud.2
 
-This fork adds Windows text-to-speech independently of Groq transcription.
+Last verified: 2026-12-01
+
+This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.2 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
 
 - Choose **Use reading without Groq** in setup, then **Lectura**.
 - Paste or type up to 50,000 UTF-16 text units; choose an installed Windows desktop voice and speed, then Read, Pause/Continue or Stop.
@@ -14,6 +16,8 @@ This fork adds Windows text-to-speech independently of Groq transcription.
 ## Privacy changes
 
 New profiles start with global clipboard collection off and video transcription/attachments off. Existing explicit settings are preserved. Video recropping checks the transcription preference before sending audio to Groq. Upstream auto-update checks/installations are disabled so the original app cannot overwrite this experimental fork.
+
+The local reader sends no text or audio to a provider. Voice and speed preferences stay in the local profile; see [Privacy](../PRIVACY.md) for transcription, clipboard and video behavior.
 
 The earlier audit's other retention/backups/dependency issues are not all fixed by this branch. Do not interpret local reading as making every Whispera function offline.
 

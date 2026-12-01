@@ -1,1 +1,1 @@
-Corregimos capturas y videos bloqueados, paneles invisibles que interceptaban clics y el cierre del portapapeles. Mejoramos el arrastre, la apertura de herramientas y los atajos segun el teclado. Conservamos tu diccionario y configuracion.
+Las grabaciones de pantalla ya no se cortan si la PC se traba un momento, y si una falla, Whispera la recupera sola con su transcripción. La grabadora arranca al primer intento y deshacer y rehacer están en la barra de dibujo.

@@ -12,6 +12,18 @@ suites.push('reader');
 suites.push('macos-ui');
 suites.push('capture-startup');
 suites.push('window-lifecycle');
+suites.push('performance');
+suites.push('copy-export');
+suites.push('realistic-folder');
+suites.push('copy-early');
+suites.push('app-themes');
+suites.push('palette-stability');
+suites.push('capture-docks');
+suites.push('capture-fullscreen');
+suites.push('video-recovery');
+suites.push('video-processing');
+suites.push('whats-new');
+suites.push('idle-heartbeat','ink-performance','ink-layer','capture-entry');
 const failures=[];
 try {
   for (const name of suites) {

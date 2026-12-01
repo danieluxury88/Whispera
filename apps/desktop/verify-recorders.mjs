@@ -17,6 +17,10 @@ try{
  const base=process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`;
  await page.goto(base+'/?view=record',{timeout:90000});await page.getByRole('button',{name:'Grabar',exact:true}).click();
  await page.getByLabel('Tiempo grabado').filter({hasText:'01:01'}).waitFor();
+ const readout=await page.locator('.float-readout').boundingBox(),art=await page.locator('.indicator-artwork').boundingBox();
+ assert.ok(readout.x>art.x+art.width*.25&&readout.x+readout.width<art.x+art.width*.85,'metallic readout fits inside the folder face');
+ assert.ok(readout.y>art.y+art.height*.35&&readout.y+readout.height<art.y+art.height*.9);
+ assert.notEqual(await page.locator('.float-readout').evaluate(e=>getComputedStyle(e).transform),'none','readout follows folder angle');
  await page.getByRole('button',{name:'Pausar',exact:true}).click();await page.getByRole('button',{name:'Reanudar',exact:true}).click();
  await page.getByRole('button',{name:'Mutear sonido',exact:true}).click();await page.getByRole('button',{name:'Restaurar sonido',exact:true}).click();
  await page.getByRole('button',{name:'Detener grabación',exact:true}).click();await page.locator('.floating-recorder[data-phase="processing"]').waitFor();
@@ -24,6 +28,9 @@ try{
  await page.getByRole('button',{name:'Copiar transcripción',exact:true}).click();assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='copy_recording')));
  await page.waitForFunction(()=>document.querySelector('.floating-recorder').style.transform==='scale(1.25)');
  await page.evaluate(()=>{window.voiceState={...window.voiceState,phase:'error',error:'Prueba de recuperación'};});await page.getByRole('alert').click();assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='open_recording_details')));
+ // The shortcut must show in the recorder at once: Rust emits recording-changed instead of waiting for the 250 ms poll.
+ await page.evaluate(()=>{window.voiceState={...window.voiceState,phase:'idle',error:''};});await page.locator('.floating-recorder[data-phase="idle"]').waitFor();
+ for(const phase of ['recording','idle','recording','idle','recording']){const elapsed=await page.evaluate(phase=>new Promise(resolve=>{window.voiceState={...window.voiceState,phase};const started=performance.now();window.emitNative('recording-changed',null,'recorder');const check=()=>document.querySelector('.floating-recorder')?.dataset.phase===phase?resolve(performance.now()-started):requestAnimationFrame(check);check();}),phase);assert.ok(elapsed<80,'recorder reacted to '+phase+' in '+Math.round(elapsed)+' ms, not on the next poll');}
  await page.goto(base+'/?view=details',{timeout:90000});await page.getByRole('button',{name:'Grabar',exact:true}).click();
  await page.getByRole('button',{name:'Guardar sin transcribir',exact:true}).click();await page.getByText('Audio guardado',{exact:true}).waitFor();
  await page.evaluate(()=>window.voiceState={...window.voiceState,phase:'done',text:'Texto sintético original'});

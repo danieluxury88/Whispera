@@ -21,7 +21,7 @@ function installPlatformFixture(platform) {
     return 'data:video/mp4;base64,';
   };
   const invoke = window.__TAURI_INTERNALS__.invoke;
-  window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+  window.__TAURI_INTERNALS__.invoke = async (command, args = {}, options) => {
     const intercepted = ['platform_permissions', 'platform_request_permission', 'startup_enabled', 'set_startup', 'windows_capture_shortcuts', 'video_trim_context', 'video_trim_save', 'read_history'];
     if (intercepted.includes(command)) window.calls.push({command, args});
     if (command === 'platform_permissions') return {...window.mockPermissions};
@@ -38,7 +38,7 @@ function installPlatformFixture(platform) {
     if (command === 'video_trim_context') return {path: mac ? '/tmp/fixture/clip.mp4' : 'C:\\fixture\\clip.mp4', name: 'clip.mp4', duration: 60, hasAudio: false};
     if (command === 'video_trim_save') return {path: 'fixture-trim.mp4', transcript: false, warning: ''};
     if (command === 'read_history') return [];
-    const result = await invoke(command, args);
+    const result = await invoke(command, args, options);
     if (command === 'snapshot') return {...result, keyConfigured: true, settings: {
       model: 'whisper-large-v3-turbo', pattern: 'wave', placement: 'right', autoCopy: true,
       soundTheme: 'cristal', sounds: false, recorderScale: .85, trimSilence: true,
@@ -192,7 +192,7 @@ try {
       assert.deepEqual(await calls(settings, 'platform_permissions'), []);
     }
     await settings.getByRole('button', {name: 'Apariencia', exact: true}).click();
-    await settings.getByRole('heading', {name: mac ? 'Icono de barra de men\u00fas \u00b7 Cristal' : 'Icono de bandeja \u00b7 Cristal', exact: true}).waitFor();
+    await settings.getByLabel('Otros indicadores').getByText(mac ? /^Icono de barra de men\u00fas/ : /^Icono de bandeja/).waitFor();
     await settings.evaluate(() => {window.videoStatus.path = 'fixture.mp4'; window.videoStatus.copied = true;});
     await settings.getByRole('button', {name: 'Capturas y video', exact: true}).click();
     await settings.getByText(`Micr\u00f3fono de ${mac ? 'macOS' : 'Windows'}`, {exact: true}).waitFor();

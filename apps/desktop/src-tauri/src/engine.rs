@@ -91,6 +91,7 @@ pub async fn recording_action(action: String, app: tauri::AppHandle) -> Result<(
         .map_err(|e| e.to_string())?
 }
 pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
+    let pressed = std::time::Instant::now();
     let _updating = crate::updates::work(app)?;
     // Capture before microphone/keyring initialization can yield or change focus.
     let original_target = if action == "start" { crate::paste::capture() } else { None };
@@ -105,14 +106,26 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
             crate::reader::stop(app);
             let settings: Settings = app.state::<Store>().get("settings")?;
             let rules: Vec<Rule> = app.state::<Store>().get("rules")?;
-            if groq::entry()?.get_password().is_err() {
+            let local = settings.transcription_engine == "local";
+            if local {
+                let model = crate::local_asr::spec(&settings.local_model).ok_or("Modelo local desconocido")?;
+                if !crate::local_asr::installed(model) {
+                    return Err(format!("Instalá el modelo local {} en Configuración › Transcripción", model.name));
+                }
+                crate::local_asr::preload(&settings);
+            } else if groq::entry()?.get_password().is_err() {
                 return Err("Configura o importa la clave Groq antes de grabar".into());
             }
             if !["recording", "paused"].contains(&state.phase.as_str()) {
                 system_audio::restore(&engine.mute_journal)?;
             }
-            let id = engine.recorder.start()?;
-            if settings.incremental_transcription {
+            let id = engine.recorder.start(&settings.microphone)?;
+            log_microphone_latency(app.clone(), engine.recorder.state.clone(), pressed);
+            // The upload compressor runs at stop; load it while the user speaks.
+            if let Ok(binary) = crate::screen::ffmpeg(app) { crate::screen::warm_encoder(&binary); }
+            // A local model transcribes the whole take in well under a second, so
+            // the windowed upload pipeline only matters for Groq.
+            if settings.incremental_transcription && !local {
                 let dir = audio::session_dir(&engine.recorder.root, &id)?;
                 if let Err(e) = crate::incremental::prepare(&dir, settings.clone(), rules) {
                     let _ = engine.recorder.stop();
@@ -120,13 +133,15 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
                 }
                 let stop = Arc::new(AtomicBool::new(false));
                 let signal = stop.clone();
+                let wake=Arc::new(tokio::sync::Notify::new());
+                let wake_worker=wake.clone();
                 let done = Arc::new(AtomicBool::new(false));
                 let completed = done.clone();
                 let view = engine.recorder.clone();
                 let session = id.clone();
                 let app_copy = app.clone();
                 let task = tauri::async_runtime::spawn(async move {
-                    let work = crate::incremental::run(dir, signal.clone());
+                    let work = crate::incremental::run_notified(dir, signal.clone(),wake_worker.clone());
                     tokio::pin!(work);
                     let result = tokio::select! {
                         result = &mut work => result,
@@ -136,6 +151,7 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
                                 let state = view.snapshot();
                                 if state.session != session || state.phase == "error" {
                                     signal.store(true, Ordering::SeqCst);
+                                    wake_worker.notify_one();
                                     break;
                                 }
                             }
@@ -149,7 +165,7 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
                 });
                 let mut jobs = engine.live.lock().map_err(|_| "Cola ocupada")?;
                 jobs.retain(|_, job| !job.done.load(Ordering::SeqCst));
-                jobs.insert(id, crate::incremental::Live { stop, done, task });
+                jobs.insert(id, crate::incremental::Live { stop, wake, done, task });
             }
             *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = original_target;
             crate::sounds::play(&app.state::<Store>().get::<Settings>("settings")?, false);
@@ -169,11 +185,17 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
             engine.recorder.change(|s| s.muted = !state.muted);
         }
         "stop" | "save" | "cancel" => {
+            // People release the shortcut while still finishing the last syllable;
+            // keep 200 ms more (as Hex does) so the final word is not clipped.
+            if action == "stop" && state.phase == "recording" {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
             let result = engine.recorder.stop();
             {
                 let live = engine.live.lock().map_err(|_| "Cola ocupada")?;
                 if let Some(job) = live.get(&state.session) {
                     job.stop.store(true, Ordering::SeqCst);
+                    job.wake.notify_one();
                 }
                 // An already-sent request may finish caching, but never publishes
                 // or pastes anything after save/cancel.
@@ -206,6 +228,54 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
 fn hide_after_completion(live_dictation: bool, state: &RecordingState) -> bool {
     live_dictation && state.phase == "done"
 }
+/// Logs how long the microphone took to open and to deliver its first audio after the shortcut.
+/// Speech before the first audio is not recorded, so this is the delay the user feels at the start.
+fn log_microphone_latency(app: tauri::AppHandle, state: Arc<std::sync::Mutex<RecordingState>>, pressed: std::time::Instant) {
+    let opened = pressed.elapsed().as_millis();
+    let _ = std::thread::Builder::new().name("whispera-mic-latency".into()).spawn(move || {
+        let deadline = pressed + std::time::Duration::from_secs(5);
+        let first = loop {
+            if state.lock().unwrap_or_else(|e| e.into_inner()).seconds > 0.0 { break Some(pressed.elapsed().as_millis()); }
+            if std::time::Instant::now() > deadline { break None; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let first = first.map_or("sin audio en 5 s".to_owned(), |ms| format!("primer audio en {ms} ms"));
+        let _ = app.state::<Store>().event(&format!("Grabacion: microfono abierto en {opened} ms; {first}"));
+    });
+}
+/// What the floating recorder must react to at once; timer and level changes are left to its poll.
+fn recording_signal(state: &RecordingState) -> (String, bool, String, bool) {
+    (state.phase.clone(), state.muted, state.session.clone(), state.error.is_empty())
+}
+/// The recorder window polls every 250 ms, which delayed its reaction to the dictation shortcut.
+/// The state changes in several places (including the audio thread), so a cheap in-process watch
+/// notifies the window as soon as any of them changes the phase; the poll remains as a fallback.
+pub fn watch_recorder(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("whispera-recorder-watch".into())
+        .spawn(move || {
+            let mut last = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let signal = {
+                    let state = app.state::<Engine>().recorder.state.clone();
+                    let state = state.lock().unwrap_or_else(|e| e.into_inner());
+                    recording_signal(&state)
+                };
+                if last.as_ref() != Some(&signal) {
+                    if last.is_some() {
+                        let _ = tauri::Emitter::emit_to(&app, "recorder", "recording-changed", ());
+                    }
+                    last = Some(signal);
+                }
+            }
+        });
+}
+/// The realistic 3D folder plays a short closing animation after a dictation; keep the
+/// recorder visible for it. Other artworks hide immediately, as before.
+fn completion_hide_delay(artwork: &str) -> Option<std::time::Duration> {
+    (artwork == "realistic").then(|| std::time::Duration::from_millis(1600))
+}
 fn schedule(
     app: tauri::AppHandle,
     engine: &Engine,
@@ -215,6 +285,7 @@ fn schedule(
     if engine.processing.swap(true, Ordering::SeqCst) {
         return Err("Ya hay una transcripcion en curso".into());
     }
+    let audio_seconds = engine.recorder.snapshot().seconds;
     engine.recorder.change(|s| {
         s.phase = "processing".into();
         s.session = id.clone();
@@ -234,7 +305,7 @@ fn schedule(
                     .get::<Settings>("settings")
                     .unwrap_or_default();
                 let target = engine.paste_target.lock().ok().and_then(|mut p| p.take());
-                if live_dictation && settings.auto_paste {
+                if live_dictation && settings.auto_paste && !text.trim().is_empty() {
                     if let Some(window) = app.get_webview_window("recorder") {
                         let _ = window.hide();
                     }
@@ -258,16 +329,39 @@ fn schedule(
                         engine.recorder.change(|s| s.error = e);
                     }
                 }
+                // A take with no speech (pressed by mistake) keeps the previous
+                // transcription as "the last one": nothing is copied or replaced.
                 engine.recorder.change(|s| {
                     s.phase = "done".into();
-                    s.text = text;
+                    if !text.trim().is_empty() {
+                        s.text = text;
+                    }
                     s.progress.clear();
                 });
-                let _ = app.state::<Store>().event(&format!("Dictado: texto listo en {text_ready_ms} ms; copia/pegado en {} ms",
+                let _ = app.state::<Store>().event(&format!("Dictado: {audio_seconds:.1} s de audio; texto listo en {text_ready_ms} ms; copia/pegado en {} ms",
                     processing_started.elapsed().as_millis().saturating_sub(text_ready_ms)));
                 if hide_after_completion(live_dictation, &engine.recorder.snapshot()) {
-                    if let Some(window) = app.get_webview_window("recorder") {
-                        let _ = window.hide();
+                    let artwork = app.state::<Store>().get::<Settings>("settings").map(|s| s.dictation_artwork).unwrap_or_default();
+                    match completion_hide_delay(&artwork) {
+                        None => {
+                            if let Some(window) = app.get_webview_window("recorder") {
+                                let _ = window.hide();
+                            }
+                        }
+                        Some(delay) => {
+                            // Let the folder finish its closing animation; skip the hide if a new take started.
+                            let app = app.clone();
+                            let id = id.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(delay);
+                                let state = app.state::<Engine>().recorder.snapshot();
+                                if state.session == id && hide_after_completion(true, &state) {
+                                    if let Some(window) = app.get_webview_window("recorder") {
+                                        let _ = window.hide();
+                                    }
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -295,6 +389,7 @@ async fn process(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
     };
     if let Some(job) = live {
         job.stop.store(true, Ordering::SeqCst);
+        job.wake.notify_one();
         // Missing/failed parts are retried below from the durable PCM.
         let _ = job.task.await;
     }
@@ -321,12 +416,15 @@ async fn process(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
                     if trim {
                         audio::trimmed_copy(&original)
                     } else {
-                        Ok(original)
+                        Ok(Some(original))
                     }
                 })
                 .await
                 .map_err(|e| e.to_string())??;
-                let text = groq::transcribe_raw(&prepared, &settings, &rules).await?;
+                let text = match prepared {
+                    Some(prepared) => groq::transcribe_raw(&prepared, &settings, &rules).await?,
+                    None => String::new(),
+                };
                 audio::write_new(&cache, text.as_bytes())?;
                 text
             };
@@ -338,8 +436,8 @@ async fn process(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
     if !result.exists() {
         audio::write_new(&result, text.as_bytes())?;
     }
-    app.state::<Store>().append_once(id, &text)?;
-    if settings.auto_copy {
+    if !text.trim().is_empty() { app.state::<Store>().append_once(id, &text)?; }
+    if settings.auto_copy && !text.trim().is_empty() {
         if app.clipboard().write_text(&text).is_err() {
             engine
                 .recorder
@@ -392,7 +490,8 @@ pub async fn reveal_recording(id: String, app: tauri::AppHandle) -> Result<(), S
 pub fn shutdown(app: &tauri::AppHandle) {
     crate::reader::stop(app);
     let engine = app.state::<Engine>();
-    let _guard = engine.gate.lock().unwrap();
+    // Quitting or updating must still finish the recording if a worker panicked.
+    let _guard = engine.gate.lock().unwrap_or_else(|e| e.into_inner());
     if ["recording", "paused"].contains(&engine.recorder.snapshot().phase.as_str()) {
         let _ = engine.recorder.stop();
     }
@@ -402,6 +501,30 @@ pub fn shutdown(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recorder_signal_tracks_phase_mute_session_and_errors_but_not_the_timer() {
+        let base = RecordingState { phase: "recording".into(), session: "a".into(), ..Default::default() };
+        let mut ticked = base.clone();
+        ticked.seconds = base.seconds + 1.0;
+        assert_eq!(recording_signal(&base), recording_signal(&ticked));
+        for change in [
+            |s: &mut RecordingState| s.phase = "processing".into(),
+            |s: &mut RecordingState| s.muted = !s.muted,
+            |s: &mut RecordingState| s.session = "b".into(),
+            |s: &mut RecordingState| s.error = "Microfono desconectado".into(),
+        ] {
+            let mut changed = base.clone();
+            change(&mut changed);
+            assert_ne!(recording_signal(&base), recording_signal(&changed));
+        }
+    }
+    #[test]
+    fn only_the_realistic_folder_delays_hiding_for_its_closing_animation() {
+        assert_eq!(completion_hide_delay("realistic"), Some(std::time::Duration::from_millis(1600)));
+        assert_eq!(completion_hide_delay("original"), None);
+        assert_eq!(completion_hide_delay("metallic"), None);
+        assert_eq!(completion_hide_delay(""), None);
+    }
     #[test]
     fn completed_dictation_hides_but_processing_and_errors_stay_visible() {
         let mut state = RecordingState {

@@ -1,8 +1,10 @@
 import VideoTrim from './VideoTrim';
 import ReaderPanel from './ReaderPanel';
+import {startHeartbeat} from './ui-heartbeat';
+import {applyAppTheme,AppThemePicker} from './app-theme';
 import {useUpdates} from "./UpdatesPanel";
 import {listen as listenUpdate} from "@tauri-apps/api/event";
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import { createRoot } from "react-dom/client";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
@@ -12,6 +14,8 @@ import { Button } from "../vendor/components/ui/button";
 import "@fontsource-variable/instrument-sans";
 import ControlledFolder from "./ControlledFolder";
 import IndicatorArtwork from "./IndicatorArtwork";
+import RealisticFolder from "./RealisticFolder";
+import {artworkColor, artworkModel, artworkModels} from "./artwork-models";
 import PalettePanel from "./PalettePanel";
 import RecorderPreview from "./RecorderPreview";
 import Recorder from "./Recorder";
@@ -32,6 +36,9 @@ import "./style.css";
 import "./desktop.css";
 import { SetupGate } from './Onboarding';
 import GroqKeyGuide from './GroqKeyGuide';
+import { LocalEngine } from "./LocalEngine";
+import { WhatsNewHost } from "./whats-new/WhatsNewHost";
+import { MicrophoneSelect } from './MicrophoneSelect';
 import { ShortcutSettings, CaptureHistory } from './CaptureSettings';
 import LibrarySettings from './LibrarySettings';
 import ApplicationSettings from './ApplicationSettings';
@@ -52,7 +59,6 @@ const routes = [
   { id: "diagnostics", name: "Diagnóstico", icon: Activity },
 ] as const;
 type Route = typeof routes[number]["id"];
-const artworkModels = [{id:'original',name:'Carpeta animada original'},{id:'metallic',name:'Carpeta metálica'}] as const;
 const descriptions: Record<Route, string> = {
   reading: "Escuchá tus textos con las voces locales de Windows.",
   transcription: "Tu voz, con tus preferencias.", dictionary: "Las palabras que tienen que salir bien.",
@@ -70,6 +76,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
   const [readerText,setReaderText]=useState("");
   const [historyKind,setHistoryKind] = useState<'text'|'captures'>('text');
   const [data, setData] = useState<api.Snapshot>();
+  useLayoutEffect(()=>{if(data)applyAppTheme(data.settings.appTheme,data.settings.appBackground);},[data?.settings.appTheme,data?.settings.appBackground]);
   const [route, setRoute] = useState<Route>("transcription");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -117,18 +124,20 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
   };
   if (!data) return <div className="desktop-loading" role="status">{message || "Cargando configuración…"}</div>;
   const patch = (change: Partial<api.Settings>) => {dirty.current={...dirty.current,...change};autosave.queue({...dirty.current});setData(d=>d?{...d,settings:{...d.settings,...change}}:d);};
-  const appearanceColor=data.settings.dictationArtwork==='metallic'?(data.settings.metallicColor??'#ffffff'):data.settings.color;
-  const artworkIndex=Math.max(0,artworkModels.findIndex(model=>model.id===(data.settings.dictationArtwork??'original')));
+  const artwork=artworkModel(data.settings.dictationArtwork);
+  const appearanceColor=artwork.color(data.settings);
+  const artworkIndex=artworkModels.indexOf(artwork);
   const changeArtwork=(direction:number)=>patch({dictationArtwork:artworkModels[(artworkIndex+direction+artworkModels.length)%artworkModels.length].id});
   const rules = data.rules.filter(r => `${r.source} ${r.target}`.toLowerCase().includes(search.toLowerCase()));
   const history = data.history.filter(r => r.text.toLowerCase().includes(search.toLowerCase()));
   const title = routes.find(r => r.id === route)!.name;
 
-  return <div className="desktop-app" style={{ "--accent": "#f4b59c" } as React.CSSProperties}>
-    <SettingsSidebar items={routes} value={route} expanded={sidebarExpanded} count={data.rules.length}
+  return <div className="desktop-app">
+    <WhatsNewHost version={updater.status.currentVersion} onOpenSettings={section=>setRoute(section)} />
+    <SettingsSidebar items={routes} value={route} expanded={sidebarExpanded} count={data.rules.length} badges={{updates:updater.status.version?'Nueva':undefined}}
       onChange={id=>{setRoute(id as Route);setSearch('');setMessage('');}}
       brand={<a className="desktop-brand" href="?view=settings"><span className="brand-mark"><img src="/cristal/64x64.png" alt="" /></span><span className="brand-copy"><strong>Whispera</strong><small>Voz, capturas y video</small></span></a>}
-      update={(updater.status.version||updater.status.upstream?.phase==='available')&&<button className="sidebar-update" aria-label={updater.status.version?'Actualización disponible':'Novedades de Whispera-K'} onClick={()=>setRoute('updates')}><Download size={16}/><span><strong>{updater.status.version?'Actualización disponible':'Novedades de Whispera-K'}</strong><small>{updater.status.version?`Whispera ${updater.status.version}`:`K ${updater.status.upstream?.version}`}</small></span><ArrowUpRight size={14}/></button>}
+      update={updater.status.version&&<button className="sidebar-update" aria-label="Actualización disponible" onClick={()=>setRoute('updates')}><Download size={16}/><span><strong>Actualización disponible</strong><small>Whispera {updater.status.version}</small></span><ArrowUpRight size={14}/></button>}
       footer={<div className="sidebar-bottom"><a className="recorder-link" href="?view=record" aria-label="Abrir o cerrar grabadora" aria-disabled={busy} onClick={e=>{if(api.native){e.preventDefault();if(!busy)void run(()=>invoke('toggle_recorder'),'');}}}><AudioLines size={18} /><span>Abrir grabadora</span><ArrowUpRight size={15} /></a></div>} />
     <div className="desktop-main" role="region" aria-label="Contenido de configuración" tabIndex={0}>
       <section className="desktop-content">
@@ -143,10 +152,12 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         {route==='sounds'&&<SoundSettings settings={data.settings} patch={patch} onError={setMessage}/>}
         {route==='diagnostics'&&<><div className="form-row"><label htmlFor="watchdog">Recuperar interfaz sin respuesta</label><SettingsSwitch id="watchdog" label="Vigilancia de interfaz" checked={data.settings.watchdog} onChange={v=>patch({watchdog:v})}/></div><button disabled={!api.native||busy} onClick={()=>run(()=>invoke('restart_app'),'Reiniciando')}><RotateCcw size={16}/>Reiniciar Whispera</button></>}
         {route === "transcription" && <>
-          <div className="provider-line"><div className="provider-logo"><AudioLines size={22} /></div><div><h2>Groq</h2><p>Proveedor de transcripción</p></div><span className="state-tag"><i />{data.keyConfigured ? "Clave guardada" : "Sin conectar"}</span></div>
+          <LocalEngine settings={data.settings} patch={patch} onError={setMessage} />
+          {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="provider-line"><div className="provider-logo"><AudioLines size={22} /></div><div><h2>Groq</h2><p>Proveedor de transcripción</p></div><span className="state-tag"><i />{data.keyConfigured ? "Clave guardada" : "Sin conectar"}</span></div>}
           <h3>Voz e idioma</h3>
-          <div className="form-row"><label htmlFor="model">Modelo</label><select id="model" value={data.settings.model} onChange={e => patch({ model: e.target.value })}><option value="whisper-large-v3-turbo">Whisper Large v3 Turbo</option><option value="whisper-large-v3">Whisper Large v3</option></select></div>
+          {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="form-row"><label htmlFor="model">Modelo</label><select id="model" value={data.settings.model} onChange={e => patch({ model: e.target.value })}><option value="whisper-large-v3-turbo">Whisper Large v3 Turbo</option><option value="whisper-large-v3">Whisper Large v3</option></select></div>}
           <div className="form-row"><label htmlFor="language">Idioma del audio</label><select id="language" value={data.settings.language} onChange={e => patch({ language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Detectar automáticamente</option></select></div>
+          <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
           <h3>Conexión</h3><div className="key-line"><label htmlFor="key">Clave API de Groq <span>Almacenada en {credentialStore}</span></label><div><input id="key" type="password" autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} /></div></div>
           
           <GroqKeyGuide />
@@ -168,13 +179,24 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         </>}
 
         {route === "appearance" && <>
-          <div className="artwork-picker" role="group" aria-label="Modelo de carpeta"><button className="artwork-arrow" aria-label="Modelo anterior" onClick={()=>changeArtwork(-1)}><ChevronLeft size={22}/></button><div className="appearance-preview">{data.settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={data.settings.metallicOriginal??true} color={data.settings.metallicColor??'#ffffff'}/>:<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}</div><button className="artwork-arrow" aria-label="Modelo siguiente" onClick={()=>changeArtwork(1)}><ChevronRight size={22}/></button></div><div className="artwork-model-name" aria-live="polite">{artworkModels[artworkIndex].name}<small>{artworkIndex+1} / {artworkModels.length}</small></div>
-          <h3>Color de carpeta</h3><div className="form-row"><label>Color de carpeta<span>{data.settings.dictationArtwork==='metallic'?'Tinte metálico · conserva sombras y reflejos':'Superficie, bordes e iconos'}</span></label><PalettePanel value={{ base: "black", hex: appearanceColor }} onChange={value => patch(data.settings.dictationArtwork==='metallic'?{metallicColor:selectionHex(value),metallicOriginal:false}:{color:selectionHex(value)})} /></div>{data.settings.dictationArtwork==='metallic'&&<button className="text-link" onClick={()=>patch({metallicColor:'#ffffff',metallicOriginal:true})}>Restaurar color original</button>}<div className="color-values"><span style={{ background: appearanceColor }} /><code>{appearanceColor.toUpperCase()}</code></div>
-            <h3>Carpeta de transcripción</h3><div className="form-row"><label htmlFor="pattern">Movimiento de los papeles</label><select id="pattern" disabled={data.settings.dictationArtwork==='metallic'} value={data.settings.pattern} onChange={e => patch({ pattern: e.target.value as api.Settings["pattern"] })}><option value="wave">Ola</option><option value="stairs">Escalera</option></select></div>
+          <AppThemePicker value={data.settings.appTheme} background={data.settings.appBackground} onChange={appTheme=>patch({appTheme,appBackground:''})} onBackgroundChange={appBackground=>patch({appBackground})}/>
+          <hr className="appearance-divider"/>
+          <h3 className="appearance-section">Carpeta de dictado</h3><p className="appearance-section-hint">La carpeta que aparece mientras dictás y transcribís.</p>
+          <div className="artwork-picker" role="group" aria-label="Modelo de carpeta"><button className="artwork-arrow" aria-label="Modelo anterior" onClick={()=>changeArtwork(-1)}><ChevronLeft size={22}/></button><div className="appearance-preview">{data.settings.dictationArtwork==='realistic'?<RealisticFolder mode="demo" color={artworkColor(data.settings,'realistic')} fallback={<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}/>:data.settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={data.settings.metallicOriginal??true} color={data.settings.metallicColor??'#ffffff'}/>:<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}</div><button className="artwork-arrow" aria-label="Modelo siguiente" onClick={()=>changeArtwork(1)}><ChevronRight size={22}/></button></div><div className="artwork-model-name" aria-live="polite">{artworkModels[artworkIndex].name}<small>{artworkIndex+1} / {artworkModels.length}</small></div>
+          <div className="settings-list" aria-label="Ajustes de la carpeta">
+            <div className="form-row"><label>Color de la carpeta<span>{artwork.colorHint}</span></label><div className="color-control">
+              <button className="color-restore" aria-label={artwork.restore.label} title={artwork.restore.label} disabled={!artwork.restore.active(data.settings)} aria-hidden={!artwork.restore.active(data.settings)} tabIndex={artwork.restore.active(data.settings)?0:-1} data-active={artwork.restore.active(data.settings)} onClick={()=>patch(artwork.restore.patch(data.settings))}><RotateCcw size={15}/></button>
+              <PalettePanel value={{ base: "black", hex: appearanceColor }} onChange={value => patch(artwork.patchColor(data.settings,selectionHex(value)))} />
+            </div></div><div className="color-values"><span aria-hidden="true" style={{ background: appearanceColor }} /><code aria-label="Color actual">{appearanceColor.toUpperCase()}</code></div>
             <div className="form-row"><label htmlFor="recorder-scale">Tamaño de carpeta <span>{Math.round(data.settings.recorderScale*100)}%</span></label><div className="size-control"><input id="recorder-scale" type="range" min=".6" max="1.25" step=".05" value={data.settings.recorderScale} aria-valuetext={`${Math.round(data.settings.recorderScale*100)} %`} style={{'--range-progress':`${Math.max(0,Math.min(100,(data.settings.recorderScale-.6)/.65*100))}%`} as React.CSSProperties} onChange={e=>patch({recorderScale:Number(e.target.value)})}/><div className="size-control-limits"><span>Mín. 60 %</span><span>Máx. 125 %</span></div></div></div>
             <div className="form-row"><label htmlFor="placement">Posición de controles</label><select id="placement" value={data.settings.placement} onChange={e => patch({ placement: e.target.value as api.Settings["placement"] })}><option value="right">Derecha</option><option value="left">Izquierda</option><option value="top">Arriba</option><option value="bottom">Abajo</option></select></div>
-            <h3>Indicadores</h3><div className="form-row"><label>Capturas y video<span>Cámara de cine · fondo transparente</span></label><div className="appearance-indicators"><IndicatorArtwork kind="camera"/></div></div>
-            <h3>{isMac ? 'Icono de barra de menús · Cristal' : 'Icono de bandeja · Cristal'}</h3><div className="tray-samples"><span><img src="/cristal/16x16.png" width="16" height="16" alt="Icono 16 píxeles" />16 px</span><span><img src="/cristal/24x24.png" width="24" height="24" alt="Icono 24 píxeles" />24 px</span><span><img src="/cristal/32x32.png" width="32" height="32" alt="Icono 32 píxeles" />32 px</span></div>
+            {artwork.pattern&&<div className="form-row"><label htmlFor="pattern">Movimiento de los papeles</label><select id="pattern" value={data.settings.pattern} onChange={e => patch({ pattern: e.target.value as api.Settings["pattern"] })}><option value="wave">Ola</option><option value="stairs">Escalera</option></select></div>}
+          </div>
+          <h3 className="settings-list-title">Otros indicadores</h3>
+          <div className="settings-list" aria-label="Otros indicadores">
+            <div className="form-row"><label>Capturas y video<span>Cámara de cine · fondo transparente</span></label><div className="appearance-indicators"><IndicatorArtwork kind="camera" compact/></div></div>
+            <div className="form-row"><label>{isMac ? 'Icono de barra de menús' : 'Icono de bandeja'}<span>Cristal</span></label><div className="tray-samples"><span><img src="/cristal/16x16.png" width="16" height="16" alt="Icono 16 píxeles" />16 px</span><span><img src="/cristal/24x24.png" width="24" height="24" alt="Icono 24 píxeles" />24 px</span><span><img src="/cristal/32x32.png" width="32" height="32" alt="Icono 32 píxeles" />32 px</span></div></div>
+          </div>
         </>}
 
         {route === "hotkey" && <ShortcutSettings voice={data.settings.hotkey} onSaved={()=>void refresh()}/>}
@@ -195,13 +217,19 @@ function SettingsRoot(){
     try{const stored=localStorage.getItem('whispera.sidebar.expanded');return stored===null?window.innerWidth>640:stored==='true';}catch{return true;}
   });
   const toggleSidebar=()=>setSidebarExpanded(value=>{const next=!value;try{localStorage.setItem('whispera.sidebar.expanded',String(next));}catch{}return next;});
+  // [ toggles the sidebar, except while typing.
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{const t=e.target as HTMLElement;if(e.key!=='['||e.ctrlKey||e.metaKey||e.altKey||t.closest('input,textarea,select,[contenteditable=true]'))return;e.preventDefault();toggleSidebar();};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[]);
   return <div className="settings-window"><WindowChrome onError={setWindowError} sidebarExpanded={sidebarExpanded} onToggleSidebar={toggleSidebar}/>{windowError&&<p role="alert" className="window-control-error">{windowError}</p>}<SetupGate><SettingsApp sidebarExpanded={sidebarExpanded}/></SetupGate></div>;
 }
 const view=new URLSearchParams(location.search).get("view");
+if(!view||['settings','import'].includes(view)) {
+  try{applyAppTheme(localStorage.getItem('whispera.app.theme')??'plum',localStorage.getItem('whispera.app.background')??'');}catch{applyAppTheme('plum');}
+  if(view==='import')void api.readSettings().then(s=>applyAppTheme(s.appTheme,s.appBackground)).catch(()=>{});
+}
 if(!view||view==='settings')document.documentElement.dataset.settingsShell='true';
 if (view?.startsWith('screen-')) document.documentElement.dataset.screenSelect = 'true';
 if (view === "record") document.documentElement.dataset.floating = "true";
-if(api.native&&view!=='screen-freeze'){ const heartbeat=()=>void invoke('ui_heartbeat').catch(()=>{}); heartbeat();setInterval(heartbeat,2000); }
+if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
 createRoot(document.getElementById("root")!).render(view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
 
 import './plum-theme.css';
