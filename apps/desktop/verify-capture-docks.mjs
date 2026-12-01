@@ -8,6 +8,8 @@ try {
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(installNativeMock,{kind});
     await page.goto(`${process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190'}/overlay.html?view=${view}`);
+    // Wait for async native sizing to reveal the dock before sending pointer events.
+    await page.waitForFunction(()=>document.querySelector('.capture-dock-origin')?.dataset.settled==='true');
     const grip=page.getByRole('button',{name:`Mover ${label}`,exact:true});await grip.waitFor();
     const b=await grip.boundingBox();
     await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();
