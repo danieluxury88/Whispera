@@ -50,7 +50,7 @@ export function installNativeMock({kind='video',width=640,height=480,scale=1,set
       }
       if(command==='setup_info')return{complete:setupComplete||localStorage.getItem('test.setup.complete')==='true',startup:false,microphone:'Micrófono de prueba'};
       if(command==='complete_setup')localStorage.setItem('test.setup.complete','true');
-      if(command==='snapshot')return{settings:{color:'#9024DC',hotkey:window.voiceShortcut,language:'es',autoPaste:true},rules:[],history:[],logs:[],keyConfigured:false,native:true};
+      if(command==='snapshot')return{settings:{color:'#9024DC',hotkey:window.voiceShortcut,readerHotkey:'Control+Shift+R',readerTerminalHotkey:'Control+Shift+Alt+R',readerVoice:'',readerRate:0,language:'es',autoPaste:true},rules:[],history:[],logs:[],keyConfigured:false,native:true};
       if(command==='screen_appearance')return{color:'#9024DC',recorderScale:.85,pattern:'wave'};
       if(command==='read_settings')return{color:'#9024DC',recorderScale:.85,pattern:'wave'};
       if(command==='read_rules')return [];
