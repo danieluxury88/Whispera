@@ -239,7 +239,7 @@ pub async fn save_all_shortcuts(
                         .map_err(|e| e.to_string())?;
                 }
             }
-            for key in next {
+            for &key in &next {
                 app.global_shortcut().register(key).map_err(|_| {
                     "Otra aplicacion usa uno de esos atajos. Elegi otra combinacion.".to_string()
                 })?;
@@ -264,7 +264,7 @@ pub async fn save_all_shortcuts(
             ])
         })();
         if result.is_err() {
-            for key in next {
+            for &key in &next {
                 let _ = app.global_shortcut().unregister(key);
             }
             for key in old {
