@@ -1,4 +1,4 @@
-> **Experimental fork by danieluxury88 — 0.3.0-readaloud.12.** Adds Windows local text-to-speech and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's local reader.
+> **Experimental fork by danieluxury88 — 0.3.0-readaloud.13.** Adds Windows local text-to-speech and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's local reader.
 
 Last verified: 2026-12-01
 
@@ -65,7 +65,8 @@ You pick the engine in the first-run guide and can change it anytime in **Settin
 
 Local models are downloaded from the app only if you choose them, and are verified with
 SHA-256 before use. **Parakeet v3** is the fastest and detects the language by itself.
-**Whisper turbo** locks the language and handles very short phrases better.
+**Whisper turbo** also detects the language when automatic detection is selected; fixing a
+language can help with very short phrases. Automatic detection is selected by default.
 
 With both engines:
 
@@ -87,7 +88,7 @@ With both engines:
 | PNG screenshots | Native resolution, annotation editor, direct copy on release |
 | Region video | MP4/H.264 at 30 FPS, system and/or microphone audio, double Esc to finish |
 | Replay | Saves the last seconds of the screen, off by default |
-| Shortcuts | Dictation, image, video and clipboard in Settings → Shortcuts |
+| Shortcuts | Read selected text with `Ctrl+Shift+R` or `Ctrl+Shift+Alt+R`, plus dictation, image, video and clipboard |
 | Start with Windows | Starts hidden in the tray |
 | Recovery | Audio saved progressively and per-part retries |
 
@@ -148,7 +149,7 @@ Intel driver); Whispera still opens without one and tells you if local mode cann
 | Local model | Local only | Parakeet v3 or Whisper turbo, downloaded from the app |
 | Microphone | — | The Windows default or a chosen one |
 | Shortcut | — | `Ctrl+Shift+Space` by default |
-| Audio language | — | Spanish by default; English, Portuguese or automatic |
+| Audio language | — | Automatic detection by default; Spanish, English or Portuguese fixed |
 | Auto-paste | — | On by default |
 | Start with Windows | — | Optional, starts in the tray |
 | Dictionary | — | Empty at first |

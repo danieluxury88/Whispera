@@ -46,6 +46,8 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     let screen: crate::screen::Preferences = store.get("screen_preferences").unwrap_or_default();
     let values: Vec<_> = [
         settings.hotkey,
+        settings.reader_hotkey,
+        settings.reader_terminal_hotkey,
         screen.hotkey,
         screen.image_hotkey,
         crate::library::hotkey(app),
@@ -184,6 +186,8 @@ pub fn update(app: &tauri::AppHandle, old: &str, new: &str) -> Result<(), String
 pub async fn save_all_shortcuts(
     app: tauri::AppHandle,
     voice: String,
+    reader: String,
+    reader_terminal: String,
     video: String,
     image: String,
     library: Option<String>,
@@ -199,6 +203,8 @@ pub async fn save_all_shortcuts(
         }
         let next = [
             parse(&voice)?,
+            parse(&reader)?,
+            parse(&reader_terminal)?,
             parse(&video)?,
             parse(&image)?,
             parse(&library)?,
@@ -211,7 +217,7 @@ pub async fn save_all_shortcuts(
                 .enumerate()
                 .any(|(i, key)| next[..i].contains(key))
         {
-            return Err("Elegi cuatro atajos distintos. Escape se reserva para salir.".into());
+            return Err("Elegí seis atajos distintos. Escape se reserva para salir.".into());
         }
         let store = app.state::<crate::storage::Store>();
         let mut settings: crate::storage::Settings = store.get("settings")?;
@@ -224,6 +230,8 @@ pub async fn save_all_shortcuts(
         // change) must not block replacing it; it simply has nothing to release.
         let old: Vec<Shortcut> = [
             settings.hotkey.as_str(),
+            settings.reader_hotkey.as_str(),
+            settings.reader_terminal_hotkey.as_str(),
             preferences.hotkey.as_str(),
             preferences.image_hotkey.as_str(),
             &crate::library::hotkey(&app),
@@ -245,6 +253,8 @@ pub async fn save_all_shortcuts(
                 })?;
             }
             settings.hotkey = voice;
+            settings.reader_hotkey = reader;
+            settings.reader_terminal_hotkey = reader_terminal;
             preferences.hotkey = video;
             preferences.image_hotkey = image;
             library_preferences["toggleHotkey"] = serde_json::json!(library);

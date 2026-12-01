@@ -40,7 +40,7 @@ const WHATS_NEW_MESSAGES = {
     "art.accountPersonal": "Groq",
     "art.accountPersonalMeta": "Whisper · in the cloud",
     "art.accountEngine": "Whisper turbo",
-    "art.accountEngineMeta": "Local · fixed language",
+    "art.accountEngineMeta": "Local · automatic language detection",
     "art.accountInUse": "In use",
     "art.listening": "Listening",
     "art.bump": "bump on the microphone",

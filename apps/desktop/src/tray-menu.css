@@ -44,8 +44,9 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 button:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 70%, transparent); }
 
 /* The three captures, each with the key that starts it. */
-.tm-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-bottom: 8px; }
+.tm-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-bottom: 8px; }
 .tm-tile {
+  min-width: 0;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 16px 4px 12px; border-radius: 12px;
   background: var(--tm-raised);
@@ -58,6 +59,7 @@ button:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent
 .tm-tile[data-live="true"] .tm-tile-icon { color: var(--tm-live); opacity: 1; }
 .tm-tile-label { font-size: 13px; font-weight: 500; line-height: 16px; }
 .tm-tile .tm-keys { justify-content: center; flex-wrap: nowrap; }
+.tm-tile:disabled { cursor: not-allowed; opacity: .45; }
 
 .tm-group { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; border-top: 1px solid var(--tm-hairline); }
 .tm-tiles + .tm-group { border-top: 0; padding-top: 0; }

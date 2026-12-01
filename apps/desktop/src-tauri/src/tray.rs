@@ -129,6 +129,7 @@ pub fn tray_menu_state(app: tauri::AppHandle) -> serde_json::Value {
         "version": env!("CARGO_PKG_VERSION"),
         "phase": phase,
         "videoBusy": crate::screen::busy(&app),
+        "readerAvailable": cfg!(windows),
         "update": crate::updates::available_version(&app),
         "theme": settings.app_theme,
         "background": settings.app_background,
@@ -136,6 +137,8 @@ pub fn tray_menu_state(app: tauri::AppHandle) -> serde_json::Value {
             "recorder": shortcut_keys(&settings.hotkey),
             "video": shortcut_keys(&screen.hotkey),
             "capture": shortcut_keys(&screen.image_hotkey),
+            "reader": shortcut_keys(&settings.reader_hotkey),
+            "readerTerminal": shortcut_keys(&settings.reader_terminal_hotkey),
             "library": shortcut_keys(&crate::library::hotkey(&app)),
         },
     })
@@ -179,6 +182,13 @@ pub fn run(app: &tauri::AppHandle, action: &str) {
     let app = app.clone();
     match action {
         "library" => { tauri::async_runtime::spawn(async move { let _ = library::library_toggle(app).await; }); }
+        "reader" => {
+            if let Err(error) = crate::open_settings(app.clone()) {
+                let _ = app.state::<Store>().event(&error);
+            } else {
+                let _ = app.emit_to("main", "reader-open", ());
+            }
+        }
         "settings" => { if let Err(error) = crate::open_settings(app.clone()) { let _ = app.state::<Store>().event(&error); } }
         "updates" => { let _ = crate::open_updates(app); }
         "recorder" => { tauri::async_runtime::spawn_blocking(move || { let _ = crate::show_recorder(app); }); }

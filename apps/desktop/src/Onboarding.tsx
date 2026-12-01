@@ -112,7 +112,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
         <label htmlFor="setup-hotkey">{t('Atajo global', 'Global shortcut')}</label>
         <HotkeyInput lang={lang} id="setup-hotkey" value={settings.hotkey} onChange={hotkey => setSettings({ ...settings, hotkey })} />
         <label htmlFor="setup-language">{t('Idioma del audio', 'Audio language')}</label>
-        <select id="setup-language" value={settings.language} onChange={e => setSettings({ ...settings, language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Auto</option></select>
+        <select id="setup-language" value={settings.language} onChange={e => setSettings({ ...settings, language: e.target.value })}><option value="auto">{t('Detectar automáticamente · recomendado', 'Detect automatically · recommended')}</option><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option></select>
         <label className="setup-check"><input type="checkbox" checked={settings.autoPaste} onChange={e => setSettings({ ...settings, autoPaste: e.target.checked })} />{t('Pegar al terminar en la ventana original', 'Paste into the original window when finished')}</label>
         <label className="setup-check"><input type="checkbox" checked={info?.startup ?? false} onChange={e => setInfo({ complete: false, microphone: info?.microphone ?? null, startup: e.target.checked })} />{t(isMac ? 'Iniciar con macOS, oculto en la barra de menús' : 'Iniciar con Windows, oculto en bandeja', isMac ? 'Start with macOS, hidden in the menu bar' : 'Start with Windows, hidden in the tray')}</label>
       </>}

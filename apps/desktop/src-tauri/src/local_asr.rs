@@ -43,7 +43,7 @@ pub const MODELS: &[Spec] = &[
     Spec {
         id: "whisper-turbo",
         name: "Whisper large-v3-turbo",
-        description: "Fija el idioma (español): mejor en frases cortas. Tarda ≈1 s.",
+        description: "Detecta el idioma automáticamente o permite fijarlo; fijarlo ayuda en frases cortas. Tarda ≈1 s.",
         file: "whisper-large-v3-turbo-Q8_0.gguf",
         repository: "handy-computer/whisper-large-v3-turbo-gguf",
         revision: "d222c9f621c1128299248f2ded4d8a1820519780",

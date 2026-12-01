@@ -438,8 +438,16 @@ fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(
     let store = app.state::<Store>();
     let dictation: Settings = store.get("settings")?;
     let voice_key = crate::shortcuts::parse(&dictation.hotkey)?;
-    if key == voice_key || image_key == voice_key || key == image_key {
-        return Err("Dictado, video y captura necesitan atajos distintos".into());
+    let reader_key = crate::shortcuts::parse(&dictation.reader_hotkey)?;
+    let reader_terminal_key = crate::shortcuts::parse(&dictation.reader_terminal_hotkey)?;
+    let library_key = crate::shortcuts::parse(&crate::library::hotkey(&app))?;
+    let replay_hotkey = crate::replay::hotkey(&app);
+    let replay_key = if replay_hotkey.is_empty() { None } else { Some(crate::shortcuts::parse(&replay_hotkey)?) };
+    let all = [key, image_key, voice_key, reader_key, reader_terminal_key, library_key];
+    if all.iter().enumerate().any(|(index, item)| all[..index].contains(item))
+        || replay_key.is_some_and(|item| all.contains(&item))
+    {
+        return Err("Dictado, lectura, video, captura y portapapeles necesitan atajos distintos".into());
     }
     let old: Preferences = store.get("screen_preferences").unwrap_or_default();
     let mut added = Vec::new();
@@ -463,7 +471,7 @@ fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(
     }
     for old_value in [&old.hotkey, &old.image_hotkey] {
         if let Ok(old_key) = crate::shortcuts::parse(old_value) {
-            if old_key != key && old_key != image_key && old_key != voice_key {
+            if !all.contains(&old_key) && replay_key != Some(old_key) {
                 let _ = app.global_shortcut().unregister(old_key);
             }
         }

@@ -14,9 +14,10 @@ function preferences():{voice:string;rate:number} {
     return {voice:typeof saved.voice==='string'?saved.voice:'', rate:Number.isInteger(saved.rate)&&saved.rate>=-10&&saved.rate<=10?saved.rate:0};
   } catch { return {voice:'',rate:0}; }
 }
-export default function ReaderPanel({text,onTextChange,compact=false}:{text:string;onTextChange?:(text:string)=>void;compact?:boolean}) {
+type ReaderPanelProps = {text:string;onTextChange?:(text:string)=>void;compact?:boolean;savedVoice?:string;savedRate?:number};
+export default function ReaderPanel({text,onTextChange,compact=false,savedVoice='',savedRate=0}:ReaderPanelProps) {
   const initial=useRef(preferences());
-  const [status,setStatus]=useState<ReaderStatus>(empty), [voice,setVoice]=useState(initial.current.voice), [rate,setRate]=useState(initial.current.rate);
+  const [status,setStatus]=useState<ReaderStatus>(empty), [voice,setVoice]=useState(savedVoice||initial.current.voice), [rate,setRate]=useState(savedRate??initial.current.rate);
   const [loading,setLoading]=useState(native), [busy,setBusy]=useState(false), [error,setError]=useState(''), [reload,setReload]=useState(0);
   const gate=useRef(false);
   useEffect(()=>{
@@ -31,7 +32,9 @@ export default function ReaderPanel({text,onTextChange,compact=false}:{text:stri
     void refresh();const timer=setInterval(()=>{if(!document.hidden&&!gate.current)void refresh();},1500);
     return()=>{alive=false;clearInterval(timer);};
   },[reload]);
+  useEffect(()=>{if(savedVoice)setVoice(savedVoice);if(Number.isInteger(savedRate))setRate(savedRate);},[savedVoice,savedRate]);
   useEffect(()=>{try{localStorage.setItem('whispera.reader.preferences',JSON.stringify({voice,rate}));}catch{/* Preferences are optional. */}},[voice,rate]);
+  useEffect(()=>{if(!native||!status.supported)return;const timer=setTimeout(()=>{void invoke('reader_save_preferences',{voice,rate}).catch(()=>{});},250);return()=>clearTimeout(timer);},[voice,rate,status.supported]);
   // Closing the transcript/reader view explicitly stops its playback.
   useEffect(()=>()=>{if(native)void invoke('reader_control',{action:'stop'}).catch(()=>{});},[]);
   async function act(action:'speak'|'pause'|'resume'|'stop') {

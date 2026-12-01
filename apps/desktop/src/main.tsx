@@ -112,6 +112,11 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
     return()=>{alive=false;};
   },[route]);
   useEffect(()=>{if(!api.native)return;let alive=true;let off:(()=>void)|undefined;void listenUpdate('updater-open',()=>{if(alive)setRoute('updates');},{target:'main'}).then(remove=>{if(alive)off=remove;else remove();});return()=>{alive=false;off?.();};},[]);
+  useEffect(()=>{if(!api.native)return;let alive=true;const removers:(()=>void)[]=[];void Promise.all([
+    listenUpdate('reader-open',()=>{if(!alive)return;setRoute('reading');setMessage('');void invoke<string>('reader_last_selection').then(text=>{if(alive&&text)setReaderText(text);}).catch(error=>{if(alive)setMessage(String(error));});},{target:'main'}),
+    listenUpdate('reader-selection-read',()=>{void invoke<string>('reader_last_selection').then(text=>{if(alive)setReaderText(text);}).catch(()=>{});},{target:'main'}),
+    listenUpdate<string>('reader-selection-error',event=>{if(!alive)return;setRoute('reading');setMessage(event.payload);},{target:'main'}),
+  ]).then(items=>items.forEach(remove=>alive?removers.push(remove):remove()));return()=>{alive=false;removers.forEach(remove=>remove());};},[]);
   const run = async (work: () => Promise<unknown>, success: string) => {
     setBusy(true);
     try { await work(); await refresh(); setMessage(success); return true; }
@@ -145,7 +150,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         <div className="page-heading"><div><h1>{title}</h1><p>{descriptions[route]}</p></div><AutoSaveStatus save={autosave}/></div>
         {message && <div className="notice" role="status">{message}<button aria-label="Cerrar aviso" onClick={() => setMessage("")}><X size={14} /></button></div>}
         <div className="settings-section">
-        {route==='reading'&&<ReaderPanel text={readerText} onTextChange={setReaderText}/>}
+        {route==='reading'&&<ReaderPanel text={readerText} onTextChange={setReaderText} savedVoice={data.settings.readerVoice} savedRate={data.settings.readerRate}/>}
         {route==='updates'&&<><p role="status">Versión experimental de danieluxury88. Las actualizaciones del proyecto original están desactivadas para conservar la lectura local.</p><button className="update-whats-new" onClick={()=>openWhatsNew(updater.status.currentVersion)}><Sparkles size={16}/>Ver novedades</button></>}
         {route==='application'&&<ApplicationSettings/>}
         {route === 'screen' && <ScreenRecorder />}
@@ -157,7 +162,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
           {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="provider-line"><div className="provider-logo"><AudioLines size={22} /></div><div><h2>Groq</h2><p>Proveedor de transcripción</p></div><span className="state-tag"><i />{data.keyConfigured ? "Clave guardada" : "Sin conectar"}</span></div>}
           <h3>Voz e idioma</h3>
           {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="form-row"><label htmlFor="model">Modelo</label><select id="model" value={data.settings.model} onChange={e => patch({ model: e.target.value })}><option value="whisper-large-v3-turbo">Whisper Large v3 Turbo</option><option value="whisper-large-v3">Whisper Large v3</option></select></div>}
-          <div className="form-row"><label htmlFor="language">Idioma del audio</label><select id="language" value={data.settings.language} onChange={e => patch({ language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Detectar automáticamente</option></select></div>
+          <div className="form-row"><label htmlFor="language">Idioma del audio<span>La detección automática se recomienda si alternás idiomas.</span></label><select id="language" value={data.settings.language} onChange={e => patch({ language: e.target.value })}><option value="auto">Detectar automáticamente · recomendado</option><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option></select></div>
           <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
           <h3>Conexión</h3><div className="key-line"><label htmlFor="key">Clave API de Groq <span>Almacenada en {credentialStore}</span></label><div><input id="key" type="password" autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} /></div></div>
           
@@ -200,7 +205,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
           </div>
         </>}
 
-        {route === "hotkey" && <ShortcutSettings voice={data.settings.hotkey} onSaved={()=>void refresh()}/>}
+        {route === "hotkey" && <ShortcutSettings voice={data.settings.hotkey} reader={data.settings.readerHotkey} readerTerminal={data.settings.readerTerminalHotkey} onSaved={()=>void refresh()}/>}
 
         {route === "history" && <><div className="history-tabs" role="group" aria-label="Tipo de historial"><button aria-pressed={historyKind==='text'} onClick={()=>setHistoryKind('text')}>Transcripciones</button><button aria-pressed={historyKind==='captures'} onClick={()=>setHistoryKind('captures')}>Capturas y videos</button></div><div className="history-pane" hidden={historyKind!=='captures'}><CaptureHistory/></div><div className="history-pane" hidden={historyKind!=='text'}><div className="list-toolbar"><label className="search-field"><Search size={16} /><input aria-label="Buscar transcripción" placeholder="Buscar en transcripciones" value={search} onChange={e => setSearch(e.target.value)} /></label><span>{history.length} elementos</span></div>{history.slice(0,historyLimit).map(item => <button className="history-row" key={item.id} onClick={() => {setSelected(item);setMessage('');}}><time>{new Date(item.timestamp).toLocaleString("es-AR")}</time><span>{item.text}</span><ArrowUpRight size={16} /></button>)}{history.length>historyLimit&&<button className="history-more" onClick={()=>setHistoryLimit(n=>n+50)}>Mostrar 50 más</button>}{!history.length && <div className="empty-state"><History size={26} /><h2>{search?'Sin coincidencias':'Sin transcripciones'}</h2><p>{search?'Probá con otra palabra.':'Tus próximos dictados van a aparecer acá.'}</p></div>}</div></>}
 

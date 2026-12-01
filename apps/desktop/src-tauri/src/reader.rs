@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Write}, process::{Child, ChildStdin, Command, Stdio}, sync::{mpsc, Mutex}, time::Duration};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Voice { pub id: String, pub name: String, pub language: String }
@@ -11,7 +11,7 @@ pub struct Status { pub supported: bool, pub phase: String, #[serde(default)] pu
 struct Session { child: Child, stdin: ChildStdin, replies: mpsc::Receiver<String> }
 impl Drop for Session { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 #[derive(Default)]
-pub struct Reader(Mutex<Option<Session>>);
+pub struct Reader { session: Mutex<Option<Session>>, last_selection: Mutex<String> }
 fn authorize(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() != "main" { return Err("Abrí Lectura desde Configuración.".into()); } Ok(())
 }
@@ -43,7 +43,7 @@ fn launch(app: &tauri::AppHandle) -> Result<Session, String> {
 fn launch(_: &tauri::AppHandle) -> Result<Session, String> { Err("La lectura local de esta versión está disponible en Windows.".into()) }
 fn request(app: &tauri::AppHandle, value: Value) -> Result<Status, String> {
     let reader = app.state::<Reader>();
-    let mut slot = reader.0.lock().map_err(|_| "Lector ocupado.")?;
+    let mut slot = reader.session.lock().map_err(|_| "Lector ocupado.")?;
     if slot.is_none() { *slot = Some(launch(app)?); }
     let session = slot.as_mut().unwrap();
     let result = (|| {
@@ -68,14 +68,51 @@ pub async fn reader_status(app: tauri::AppHandle, window: tauri::WebviewWindow) 
 pub async fn reader_speak(app: tauri::AppHandle, window: tauri::WebviewWindow, text: String, voice: String, rate: i32) -> Result<Status, String> {
     authorize(&window)?; validate(&text, rate)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _work = crate::updates::work(&app)?;
-        let engine = app.state::<crate::engine::Engine>();
-        let _gate = engine.gate.lock().map_err(|_| "Motor ocupado.")?;
-        if crate::health::busy(&engine.recorder.snapshot().phase) || crate::screen::busy(&app) || crate::replay::preferences(&app).enabled {
-            return Err("Terminá el dictado o la captura y desactivá Replay antes de leer en voz alta.".into());
-        }
-        request(&app, json!({"action":"speak","text":text,"voice":voice,"rate":rate}))
+        speak_text(&app, text, voice, rate)
     }).await.map_err(|e| e.to_string())?
+}
+fn speak_text(app: &tauri::AppHandle, text: String, voice: String, rate: i32) -> Result<Status, String> {
+    validate(&text, rate)?;
+    let _work = crate::updates::work(app)?;
+    let engine = app.state::<crate::engine::Engine>();
+    let _gate = engine.gate.lock().map_err(|_| "Motor ocupado.")?;
+    if crate::health::busy(&engine.recorder.snapshot().phase) || crate::screen::busy(app) || crate::replay::preferences(app).enabled {
+        return Err("Terminá el dictado o la captura y desactivá Replay antes de leer en voz alta.".into());
+    }
+    request(app, json!({"action":"speak","text":text,"voice":voice,"rate":rate}))
+}
+
+pub fn read_selected(app: &tauri::AppHandle) -> Result<(), String> {
+    let text = crate::paste_focus::selected_text()
+        .ok_or_else(|| "Seleccioná texto antes de usar el atajo de Lectura.".to_string())?;
+    validate(&text, 0)?;
+    let settings: crate::storage::Settings = app.state::<crate::storage::Store>().get("settings")?;
+    let status = request(app, json!({"action":"status"}))?;
+    let voice = status.voices.iter().find(|voice| voice.id == settings.reader_voice)
+        .or_else(|| status.voices.iter().find(|voice| voice.language.starts_with("es")))
+        .or_else(|| status.voices.first())
+        .map(|voice| voice.id.clone()).ok_or_else(|| "No hay voces instaladas para leer.".to_string())?;
+    app.state::<Reader>().last_selection.lock().map_err(|_| "Lector ocupado.")?.clone_from(&text);
+    speak_text(app, text, voice, settings.reader_rate)?;
+    let _ = app.emit_to("main", "reader-selection-read", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reader_last_selection(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Result<String, String> {
+    authorize(&window)?;
+    app.state::<Reader>().last_selection.lock().map(|value| value.clone()).map_err(|_| "Lector ocupado.".into())
+}
+
+#[tauri::command]
+pub fn reader_save_preferences(window: tauri::WebviewWindow, app: tauri::AppHandle, voice: String, rate: i32) -> Result<(), String> {
+    authorize(&window)?;
+    if voice.len() > 300 || !(-10..=10).contains(&rate) { return Err("Preferencias de lectura no válidas.".into()); }
+    let store = app.state::<crate::storage::Store>();
+    let mut settings: crate::storage::Settings = store.get("settings")?;
+    settings.reader_voice = voice;
+    settings.reader_rate = rate;
+    store.put("settings", &settings)
 }
 #[tauri::command]
 pub async fn reader_control(app: tauri::AppHandle, window: tauri::WebviewWindow, action: String) -> Result<Status, String> {
@@ -86,7 +123,7 @@ pub async fn reader_control(app: tauri::AppHandle, window: tauri::WebviewWindow,
 // Killing our own helper stops synthesis immediately, without changing other audio.
 pub fn stop(app: &tauri::AppHandle) {
     if let Some(reader) = app.try_state::<Reader>() {
-        if let Ok(mut session) = reader.0.lock() { *session = None; }
+        if let Ok(mut session) = reader.session.lock() { *session = None; }
     }
 }
 #[cfg(test)]

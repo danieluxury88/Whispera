@@ -1,17 +1,19 @@
-# Whispera fork — 0.3.0-readaloud.12
+# Whispera fork — 0.3.0-readaloud.13
 
 Last verified: 2026-12-01
 
-This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.12 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
+This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.13 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
 
 - Choose **Use reading without Groq** in setup, then **Lectura**.
+- Press either configured reading shortcut to read selected text in Windows applications; the second shortcut is available for terminal selections. UI Automation reads the selection without replacing the clipboard.
 - Paste or type up to 50,000 UTF-16 text units; choose an installed Windows desktop voice and speed, then Read, Pause/Continue or Stop.
 - Open a transcript in History to listen to its current text, including edits.
-- The reader does not save text or send it to a provider. Only voice/speed preferences are stored locally. Existing transcript history and an explicitly enabled clipboard history retain their own behavior.
+- The reader does not save text or send it to a provider. Selected text stays in app memory only while Whispera is running; voice, speed and shortcut preferences are stored locally. Existing transcript history and an explicitly enabled clipboard history retain their own behavior.
 - An installed Spanish desktop voice is required for Spanish narration. Windows may offer other narrator voices that are not exposed to the legacy desktop synthesis API; availability is shown in the list.
 - Dictation/screen recording/replay stops the reader. A running capture prevents starting playback. Closing the reader panel stops playback.
 - The local reader is currently Windows-only. macOS shows an unavailable state.
-- This is not a screen reader, OCR or PDF importer. Reading selections in other applications is deferred; use paste for now.
+- This is not a screen reader, OCR or PDF importer.
+- The reading shortcuts appear in the tray menu and can be configured separately for general applications and terminals.
 
 ## Privacy changes
 

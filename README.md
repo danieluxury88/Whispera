@@ -1,4 +1,4 @@
-> **Fork experimental de danieluxury88 — 0.3.0-readaloud.12.** Añade lectura local con voces de Windows y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen la lectura local exclusiva de este fork.
+> **Fork experimental de danieluxury88 — 0.3.0-readaloud.13.** Añade lectura local con voces de Windows y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen la lectura local exclusiva de este fork.
 
 Last verified: 2026-12-01
 
@@ -65,7 +65,8 @@ Elegís el motor en la guía inicial y lo cambiás cuando quieras en **Configura
 
 Los modelos locales se descargan desde la app solo si los elegís, y se verifican con SHA-256
 antes de usarse. **Parakeet v3** es el más rápido y detecta el idioma solo. **Whisper turbo**
-fija el idioma y anda mejor en frases muy cortas.
+también detecta el idioma cuando elegís «Detectar automáticamente»; fijar uno puede ayudar
+con frases muy cortas. La detección automática viene seleccionada por defecto.
 
 En los dos motores:
 
@@ -87,7 +88,7 @@ En los dos motores:
 | Capturas PNG | Resolución nativa, editor con anotaciones, copia directa al soltar |
 | Video por región | MP4/H.264 a 30 FPS, audio de la PC y/o micrófono, doble Esc para terminar |
 | Replay | Guarda los últimos segundos de la pantalla, apagado por defecto |
-| Atajos | Dictado, imagen, video y portapapeles en Configuración → Atajos |
+| Atajos | Lectura del texto seleccionado con `Ctrl+Shift+R` o `Ctrl+Shift+Alt+R`, además de dictado, imagen, video y portapapeles |
 | Inicio con Windows | Arranca oculto en la bandeja |
 | Recuperación | Audio guardado de a poco y reintentos por fragmento |
 
@@ -148,7 +149,7 @@ actualizado); Whispera abre igual en equipos sin driver y te avisa si el modo lo
 | Modelo local | Solo con Local | Parakeet v3 o Whisper turbo, se descarga desde la app |
 | Micrófono | — | El predeterminado de Windows o uno elegido |
 | Atajo | — | `Ctrl+Shift+Space` por defecto |
-| Idioma del audio | — | Español por defecto; inglés, portugués o automático |
+| Idioma del audio | — | Detección automática por defecto; español, inglés o portugués fijos |
 | Pegado automático | — | Activado por defecto |
 | Inicio con Windows | — | Opcional, arranca en la bandeja |
 | Diccionario | — | Vacío al empezar |

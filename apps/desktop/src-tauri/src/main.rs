@@ -52,7 +52,7 @@ mod storage;
 mod system_audio;
 mod tray;
 use storage::{Rule, Settings, Snapshot, Store};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[tauri::command]
@@ -125,15 +125,33 @@ fn save_settings(
     settings.validate()?;
     let old: Settings = store.get("settings")?;
     let video: screen::Preferences = store.get("screen_preferences").unwrap_or_default();
-    // An unparseable video/capture key cannot collide; it must not block saving.
-    let dictation = shortcuts::parse(&settings.hotkey)?;
-    if [&video.hotkey, &video.image_hotkey]
-        .into_iter()
-        .any(|value| shortcuts::parse(value).is_ok_and(|key| key == dictation))
+    let library_key = library::hotkey(&app);
+    let replay_key = replay::hotkey(&app);
+    let keys = [
+        settings.hotkey.as_str(),
+        settings.reader_hotkey.as_str(),
+        settings.reader_terminal_hotkey.as_str(),
+        video.hotkey.as_str(),
+        video.image_hotkey.as_str(),
+        library_key.as_str(),
+        replay_key.as_str(),
+    ]
+    .into_iter()
+    .filter(|value| !value.is_empty())
+    .filter_map(|value| shortcuts::parse(value).ok())
+    .collect::<Vec<_>>();
+    if keys.iter().enumerate().any(|(index, key)| keys[..index].contains(key))
+        || keys.contains(&shortcuts::parse("Escape")?)
     {
-        return Err("El atajo de dictado debe ser distinto de los de video y captura".into());
+        return Err("Cada atajo debe ser distinto. Escape se reserva para salir.".into());
     }
     shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
+    if old.reader_hotkey != settings.reader_hotkey {
+        shortcuts::update(&app, &old.reader_hotkey, &settings.reader_hotkey)?;
+    }
+    if old.reader_terminal_hotkey != settings.reader_terminal_hotkey {
+        shortcuts::update(&app, &old.reader_terminal_hotkey, &settings.reader_terminal_hotkey)?;
+    }
     store.put("settings", &settings)?;
     local_asr::preload(&settings);
     Ok(())
@@ -496,6 +514,16 @@ fn main() {
                             Ok(value) => value,
                             Err(_) => return,
                         };
+                        if [&settings.reader_hotkey, &settings.reader_terminal_hotkey].iter()
+                            .any(|value| shortcuts::parse(value).is_ok_and(|key| key == *shortcut))
+                        {
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Err(error) = reader::read_selected(&app) {
+                                    let _ = app.emit_to("main", "reader-selection-error", error);
+                                }
+                            });
+                            return;
+                        }
                         if shortcuts::parse(&settings.hotkey)
                             .map(|key| key != *shortcut)
                             .unwrap_or(true)
@@ -597,6 +625,16 @@ fn main() {
             if let Err(e) = shortcuts::register(app.handle(), &settings.hotkey) {
                 let _ = app.state::<Store>().event(&e);
             }
+            if cfg!(windows) {
+                if let Err(e) = shortcuts::register(app.handle(), &settings.reader_hotkey) {
+                    let _ = app.state::<Store>().event(&e);
+                }
+                if settings.reader_terminal_hotkey != settings.reader_hotkey {
+                    if let Err(e) = shortcuts::register(app.handle(), &settings.reader_terminal_hotkey) {
+                        let _ = app.state::<Store>().event(&e);
+                    }
+                }
+            }
             let video: screen::Preferences = app
                 .state::<Store>()
                 .get("screen_preferences")
@@ -650,7 +688,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            reader::reader_status, reader::reader_speak, reader::reader_control,
+            reader::reader_status, reader::reader_speak, reader::reader_control, reader::reader_last_selection, reader::reader_save_preferences,
             permissions::platform_permissions, permissions::platform_request_permission,
             replay::replay_preferences, replay::replay_status, replay::replay_create_folder, replay::replay_save_preferences, replay::replay_save,
             video_trim::video_trim_open, video_trim::video_trim_context, video_trim::video_trim_close, video_trim::video_trim_save,

@@ -20,7 +20,8 @@ mod platform {
         },
         UI::{
             Accessibility::{
-                CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_EditControlTypeId,
+                CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+                UIA_EditControlTypeId, UIA_TextPatternId,
             },
             WindowsAndMessaging::{
                 GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindow,
@@ -37,6 +38,7 @@ mod platform {
     enum Request {
         Capture(isize, u32, mpsc::Sender<Option<Tracked>>),
         Focus(u64, bool, mpsc::Sender<bool>),
+        Selection(mpsc::Sender<Option<String>>),
     }
     struct Field {
         hwnd: isize,
@@ -72,7 +74,7 @@ mod platform {
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         };
                         // Focus checks must not wait behind another scan of the foreground field.
-                        if !matches!(&request, Some(Request::Focus(..))) {
+                        if !matches!(&request, Some(Request::Focus(..)) | Some(Request::Selection(..))) {
                             remember(&automation, &mut recent, &mut order);
                         }
                         match request {
@@ -133,6 +135,10 @@ mod platform {
                                         .unwrap_or(false)
                                 });
                                 let _ = reply.send(ready);
+                            }
+                            Some(Request::Selection(reply)) => {
+                                let selection = query_selected_text(&automation);
+                                let _ = reply.send(selection);
                             }
                             None => {}
                         }
@@ -223,6 +229,31 @@ mod platform {
         false
     }
 
+    unsafe fn query_selected_text(automation: &IUIAutomation) -> Option<String> {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == std::process::id() {
+            return None;
+        }
+        let element = automation.GetFocusedElement().ok()?;
+        if !belongs_to_window(automation, &element, hwnd) {
+            return None;
+        }
+        let pattern: IUIAutomationTextPattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        let mut selected = Vec::new();
+        for index in 0..ranges.Length().ok()?.min(32) {
+            let text = ranges.GetElement(index).ok()?.GetText(50000).ok()?.to_string();
+            if !text.trim().is_empty() {
+                selected.push(text);
+            }
+        }
+        let text = selected.join("\n");
+        (!text.trim().is_empty() && text.encode_utf16().count() <= 50000).then_some(text)
+    }
+
     pub fn capture(hwnd: isize, pid: u32) -> Option<Tracked> {
         start();
         let (reply, response) = mpsc::channel();
@@ -244,6 +275,12 @@ mod platform {
         }) && response
             .recv_timeout(Duration::from_millis(400))
             .unwrap_or(false)
+    }
+    pub fn selected_text() -> Option<String> {
+        start();
+        let (reply, response) = mpsc::channel();
+        TRACKER.get()?.try_send(Request::Selection(reply)).ok()?;
+        response.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
 
     #[cfg(test)]
@@ -327,3 +364,6 @@ mod platform {
 }
 #[cfg(target_os = "windows")]
 pub use platform::*;
+
+#[cfg(not(target_os = "windows"))]
+pub fn selected_text() -> Option<String> { None }
