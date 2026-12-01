@@ -5,7 +5,7 @@ import { native } from './client';
 import HotkeyInput from './HotkeyInput';
 import { finishHotkeyCapture } from './hotkey-capture';
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
-import { commandKey, systemName } from './platform';
+import { commandKey, isMac, systemName } from './platform';
 
 export type CapturePreferences = { audio: 'none' | 'system' | 'microphone' | 'both'; hotkey: string; image_hotkey: string; frame_color: string; image_auto_copy: boolean };
 export const defaultCapturePreferences: CapturePreferences = { audio:'none',hotkey:'Control+Shift+F9',image_hotkey:'Control+Shift+F10',frame_color:'#ffffff',image_auto_copy:false };
@@ -28,7 +28,7 @@ export function ShortcutSettings({ voice, reader, readerTerminal, onSaved }: { v
   });
   return <section className="shortcut-settings">
     <p className="muted-note">Hacé clic en cada campo y presioná la combinación. Cada función usa un atajo distinto.</p>
-    {([['voice','Dictado por voz','Iniciar y terminar la transcripción.',Keyboard],['video','Grabar video','Seleccionar un área y terminar la grabación.',Video],['image','Capturar imagen','Seleccionar un área de la pantalla.',Camera],['library','Portapapeles','Abrir y cerrar la biblioteca.',ClipboardList],['reader','Lectura','Leer el texto seleccionado en voz alta.',Headphones],['readerTerminal','Lectura en Terminal','La misma lectura, para texto seleccionado en Terminal.',Headphones]] as const).map(([name,label,help,Icon])=><div className="form-row shortcut-setting-row" key={name}>
+    {([['voice','Dictado por voz','Iniciar y terminar la transcripción.',Keyboard],['video','Grabar video','Seleccionar un área y terminar la grabación.',Video],['image','Capturar imagen','Seleccionar un área de la pantalla.',Camera],['library','Portapapeles','Abrir y cerrar la biblioteca.',ClipboardList],['reader','Lectura','Leer el texto seleccionado en voz alta.',Headphones],['readerTerminal','Lectura en Terminal','La misma lectura, para texto seleccionado en Terminal.',Headphones]] as const).filter(([name])=>!isMac||!name.startsWith('reader')).map(([name,label,help,Icon])=><div className="form-row shortcut-setting-row" key={name}>
       <label htmlFor={`shortcut-${name}`}><Icon size={18}/>{label}<span>{help}</span></label>
       <HotkeyInput id={`shortcut-${name}`} disabled={busy||loading} value={keys[name]} onChange={value=>setKeys(k=>{const next={...k,[name]:value};autosave.queue(next);return next;})}/>
     </div>)}

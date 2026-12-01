@@ -127,19 +127,12 @@ fn save_settings(
     let video: screen::Preferences = store.get("screen_preferences").unwrap_or_default();
     let library_key = library::hotkey(&app);
     let replay_key = replay::hotkey(&app);
-    let keys = [
-        settings.hotkey.as_str(),
-        settings.reader_hotkey.as_str(),
-        settings.reader_terminal_hotkey.as_str(),
-        video.hotkey.as_str(),
-        video.image_hotkey.as_str(),
-        library_key.as_str(),
-        replay_key.as_str(),
-    ]
-    .into_iter()
-    .filter(|value| !value.is_empty())
-    .filter_map(|value| shortcuts::parse(value).ok())
-    .collect::<Vec<_>>();
+    let mut values = vec![settings.hotkey.as_str(), video.hotkey.as_str(), video.image_hotkey.as_str(), library_key.as_str(), replay_key.as_str()];
+    if cfg!(windows) {
+        values.extend([settings.reader_hotkey.as_str(), settings.reader_terminal_hotkey.as_str()]);
+    }
+    let keys = values.into_iter().filter(|value| !value.is_empty())
+        .filter_map(|value| shortcuts::parse(value).ok()).collect::<Vec<_>>();
     if keys.iter().enumerate().any(|(index, key)| keys[..index].contains(key))
         || keys.contains(&shortcuts::parse("Escape")?)
     {

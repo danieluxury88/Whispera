@@ -239,6 +239,9 @@ mod platform {
         if !belongs_to_window(automation, &element, hwnd) {
             return None;
         }
+        if element.CurrentIsPassword().map(|value| value.as_bool()).unwrap_or(true) {
+            return None;
+        }
         let pattern: IUIAutomationTextPattern = element
             .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
             .ok()?;

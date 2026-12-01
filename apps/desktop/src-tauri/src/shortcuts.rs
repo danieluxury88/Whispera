@@ -44,18 +44,13 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     let store = app.state::<crate::storage::Store>();
     let settings: crate::storage::Settings = store.get("settings")?;
     let screen: crate::screen::Preferences = store.get("screen_preferences").unwrap_or_default();
-    let values: Vec<_> = [
-        settings.hotkey,
-        settings.reader_hotkey,
-        settings.reader_terminal_hotkey,
-        screen.hotkey,
-        screen.image_hotkey,
-        crate::library::hotkey(app),
-        crate::replay::hotkey(app),
-    ]
-    .into_iter()
-    .filter(|key| !key.is_empty())
-    .collect();
+    let mut values = vec![settings.hotkey, screen.hotkey, screen.image_hotkey];
+    if cfg!(windows) {
+        values.push(settings.reader_hotkey);
+        values.push(settings.reader_terminal_hotkey);
+    }
+    values.extend([crate::library::hotkey(app), crate::replay::hotkey(app)]);
+    values.retain(|key| !key.is_empty());
     state.active.store(true, Ordering::SeqCst);
     if active {
         // Native global shortcuts are consumed before a focused input sees them.
@@ -201,14 +196,11 @@ pub async fn save_all_shortcuts(
         if crate::screen::busy(&app) || crate::health::busy(&engine.recorder.snapshot().phase) {
             return Err("Termina la grabacion antes de cambiar los atajos".into());
         }
-        let next = [
-            parse(&voice)?,
-            parse(&reader)?,
-            parse(&reader_terminal)?,
-            parse(&video)?,
-            parse(&image)?,
-            parse(&library)?,
-        ];
+        let mut next = vec![parse(&voice)?, parse(&video)?, parse(&image)?, parse(&library)?];
+        if cfg!(windows) {
+            next.push(parse(&reader)?);
+            next.push(parse(&reader_terminal)?);
+        }
         let replay_key = crate::replay::hotkey(&app);
         if (!replay_key.is_empty() && next.contains(&parse(&replay_key)?))
             || next.contains(&parse("Escape")?)
