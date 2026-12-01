@@ -647,7 +647,7 @@ mod tests {
         let first=root.join("part-0000");let second=root.join("part-0001");fs::create_dir(&first).unwrap();fs::create_dir(&second).unwrap();
         wave(&first.join("speech-0000.wav"),1.25);wave(&first.join("speech-0001.wav"),0.75);wave(&second.join("speech-0000.wav"),1.);
         fs::write(first.join("speech-timing.json"),r#"{"videoSeconds":2.345}"#).unwrap();
-        let store=Store::open(Path::new(":memory:")).unwrap();enqueue(&store,&video).unwrap();
+        let store=Store::open(Path::new(":memory:")).unwrap();enable_video_transcription(&store);enqueue(&store,&video).unwrap();
         assert_eq!(get(&store,&video).unwrap().part_offsets,vec![Some(0.),Some(1.25),Some(2.345)]);
         let result=process_timed_with(&store,&video,|_,_,_|Ok(timed("Frase."))).unwrap();
         assert!(result.timing_complete);assert_eq!(result.cues.len(),3);assert!((result.cues[2].start-2.545).abs()<0.000001);
@@ -659,6 +659,7 @@ mod tests {
     #[test]
     fn timed_retry_preserves_completed_cues_without_uploading_audio_twice() {
         let root=root();let video=root.join("retry.mp4");fs::write(&video,b"fixture").unwrap();let store=Store::open(Path::new(":memory:")).unwrap();
+        enable_video_transcription(&store);
         store.put(&key(&video),&Transcript{status:"pending".into(),parts:vec![root.join("first.wav"),root.join("second.wav")],part_offsets:vec![Some(0.),Some(7.5)],..Default::default()}).unwrap();
         let mut calls=0;let failed=process_timed_with(&store,&video,|_,_,_|{calls+=1;if calls==1 {Ok(timed("Primera."))}else{Err("offline".into())}}).unwrap();
         assert_eq!(failed.status,"error");assert_eq!(failed.cues.len(),1);assert!(!failed.timing_complete);
@@ -670,7 +671,7 @@ mod tests {
     fn legacy_cache_and_missing_part_alignment_keep_complete_plain_text() {
         let value=serde_json::json!({"status":"ready","text":"Anterior.","error":"","parts":[],"completed":[]});
         let old:Transcript=serde_json::from_value(value).unwrap();assert!(!old.timing_complete);assert!(old.cues.is_empty());
-        let root=root();let video=root.join("legacy.mp4");let store=Store::open(Path::new(":memory:")).unwrap();
+        let root=root();let video=root.join("legacy.mp4");let store=Store::open(Path::new(":memory:")).unwrap();enable_video_transcription(&store);
         store.put(&key(&video),&Transcript{parts:vec![root.join("first.wav")],..Default::default()}).unwrap();
         let result=process_timed_with(&store,&video,|_,_,_|Ok(timed("Texto completo."))).unwrap();assert_eq!(result.status,"ready");assert!(!result.timing_complete);
         assert_eq!(fs::read_to_string(video.with_extension("transcript.txt")).unwrap(),"Texto completo.");fs::remove_dir_all(root).unwrap();
@@ -901,6 +902,9 @@ mod tests {
             std::env::temp_dir().join(format!("whispera-transcript-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+    fn enable_video_transcription(store: &Store) {
+        store.put("library_settings", &serde_json::json!({"transcribeVideo": true})).unwrap();
     }
     #[test]
     fn package_only_attaches_registered_ready_transcripts_and_respects_setting() {
