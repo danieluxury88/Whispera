@@ -43,7 +43,7 @@ try {
  await page.screenshot({path:'../../.local/reader-preview.png',fullPage:true});
  const setup=await browser.newPage({locale:"es-ES"});await setup.addInitScript(installNativeMock,{setupComplete:false});
  await setup.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+'/');
- await setup.getByRole('button',{name:'Usar lectura sin Groq'}).click();await setup.getByRole('button',{name:'Lectura',exact:true}).click();
+ await setup.getByRole('button',{name:'Usar solo lectura',exact:true}).click();await setup.getByRole('button',{name:'Lectura',exact:true}).click();
  assert.ok(await setup.evaluate(()=>window.calls.some(c=>c.command==='complete_setup'&&c.args.readingOnly===true)));
  assert.ok(!await setup.evaluate(()=>window.calls.some(c=>c.command==='validate_key')));
  assert.deepEqual(errors,[]);

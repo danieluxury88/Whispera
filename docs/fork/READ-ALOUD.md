@@ -15,7 +15,7 @@ This fork keeps a Windows-only local text reader and fork-specific privacy defau
 
 ## Privacy changes
 
-New profiles start with global clipboard collection off and video transcription/attachments off. Existing explicit settings are preserved. Video recropping checks the transcription preference before sending audio to Groq. Upstream auto-update checks/installations are disabled so the original app cannot overwrite this experimental fork.
+New profiles start with global clipboard collection off and video transcription/attachments off. Existing explicit settings are preserved. Video recropping checks the transcription preference before sending audio to Groq. Upstream update checks/installations are disabled so the original app cannot overwrite this experimental fork; the upstream What's New panel remains available from Updates.
 
 The local reader sends no text or audio to a provider. Voice and speed preferences stay in the local profile; see [Privacy](../PRIVACY.md) for transcription, clipboard and video behavior.
 

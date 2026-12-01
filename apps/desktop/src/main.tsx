@@ -8,7 +8,7 @@ import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import { createRoot } from "react-dom/client";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
-import { Headphones, AudioLines, BookOpen, Palette, Keyboard, History, Activity, ArrowUpRight, Search, Plus, Trash2, Check, Upload, X, Paintbrush, Download, Settings2 } from "lucide-react";
+import { Headphones, AudioLines, BookOpen, Palette, Keyboard, History, Activity, ArrowUpRight, Search, Plus, Trash2, Check, Upload, X, Paintbrush, Download, Settings2, Sparkles } from "lucide-react";
 import { CopyButton, SaveButton, SettingsSwitch } from "./ResourceControls";
 import { Button } from "../vendor/components/ui/button";
 import "@fontsource-variable/instrument-sans";
@@ -43,6 +43,7 @@ import { ShortcutSettings, CaptureHistory } from './CaptureSettings';
 import LibrarySettings from './LibrarySettings';
 import ApplicationSettings from './ApplicationSettings';
 import { credentialStore, isMac } from './platform';
+import { openWhatsNew } from './whats-new/whats-new-store';
 
 const routes = [
   { id: "transcription", name: "Transcripción", icon: AudioLines, group: "Preferencias" },
@@ -145,7 +146,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         {message && <div className="notice" role="status">{message}<button aria-label="Cerrar aviso" onClick={() => setMessage("")}><X size={14} /></button></div>}
         <div className="settings-section">
         {route==='reading'&&<ReaderPanel text={readerText} onTextChange={setReaderText}/>}
-        {route==='updates'&&<p role="status">Versión experimental de danieluxury88. Las actualizaciones del proyecto original están desactivadas para conservar la lectura local.</p>}
+        {route==='updates'&&<><p role="status">Versión experimental de danieluxury88. Las actualizaciones del proyecto original están desactivadas para conservar la lectura local.</p><button className="update-whats-new" onClick={()=>openWhatsNew(updater.status.currentVersion)}><Sparkles size={16}/>Ver novedades</button></>}
         {route==='application'&&<ApplicationSettings/>}
         {route === 'screen' && <ScreenRecorder />}
         {route === 'library' && <LibrarySettings />}
