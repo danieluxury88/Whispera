@@ -1,4 +1,4 @@
-> **Fork experimental de danieluxury88 — 0.3.0-readaloud.2.** Añade lectura local con voces de Windows y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen la lectura local exclusiva de este fork.
+> **Fork experimental de danieluxury88 — 0.3.0-readaloud.12.** Añade lectura local con voces de Windows y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen la lectura local exclusiva de este fork.
 
 Last verified: 2026-12-01
 

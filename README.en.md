@@ -1,4 +1,4 @@
-> **Experimental fork by danieluxury88 — 0.3.0-readaloud.2.** Adds Windows local text-to-speech and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's local reader.
+> **Experimental fork by danieluxury88 — 0.3.0-readaloud.12.** Adds Windows local text-to-speech and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's local reader.
 
 Last verified: 2026-12-01
 

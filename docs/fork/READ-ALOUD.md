@@ -1,8 +1,8 @@
-# Whispera fork — 0.3.0-readaloud.2
+# Whispera fork — 0.3.0-readaloud.12
 
 Last verified: 2026-12-01
 
-This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.2 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
+This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.12 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
 
 - Choose **Use reading without Groq** in setup, then **Lectura**.
 - Paste or type up to 50,000 UTF-16 text units; choose an installed Windows desktop voice and speed, then Read, Pause/Continue or Stop.
