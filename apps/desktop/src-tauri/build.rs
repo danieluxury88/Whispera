@@ -12,7 +12,7 @@ fn main() {
 fn build_windows_usage() {
     use std::{env, path::PathBuf, process::Command};
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let source = root.join("native/ClaudeUsage.cs");
+    let source = root.join("native").join("ClaudeUsage.cs");
     println!("cargo:rerun-if-changed={}", source.display());
     let out = root.join("target/reader");
     std::fs::create_dir_all(&out).expect("Claude usage output directory");
