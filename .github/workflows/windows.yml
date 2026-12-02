@@ -6,8 +6,72 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: windows-beta-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  source-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check source
+        run: node scripts/check-source.mjs
+  ui-regression:
+    needs: source-check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Install clipboard renderer dependencies (no Electron download)
+        working-directory: apps/desktop/vendor/edge-drop
+        run: npm ci --ignore-scripts
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: npm run build
+      - name: Install headless browser
+        working-directory: apps/desktop
+        run: npx playwright install chromium
+      - name: Silent headless regression tests
+        working-directory: apps/desktop
+        run: npm run test:release
+  native-tests:
+    needs: source-check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/vulkan-sdk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: windows-beta-tests
+          cache-on-failure: true
+      - name: Rust unit tests (no desktop or network fixtures)
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked
+      - name: Local reader protocol tests (silent)
+        shell: pwsh
+        run: node apps/desktop/tests/reader-protocol.mjs apps/desktop/src-tauri/target/reader/WhisperaReader.exe
+      - name: Windows startup provider regression (isolated registry keys)
+        shell: pwsh
+        run: ./apps/desktop/tests/verify-startup-provider.ps1
   build:
+    needs: [ui-regression, native-tests]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -19,35 +83,23 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/vulkan-sdk
-      - name: Check source
-        run: node scripts/check-source.mjs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: windows-beta-installer
+          cache-on-failure: true
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: npm ci
       - name: Install clipboard renderer dependencies (no Electron download)
         working-directory: apps/desktop/vendor/edge-drop
         run: npm ci --ignore-scripts
-      - name: Rust unit tests (no desktop or network fixtures)
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked
-      - name: Local reader protocol tests (silent)
-        shell: pwsh
-        run: node apps/desktop/tests/reader-protocol.mjs apps/desktop/src-tauri/target/reader/WhisperaReader.exe
-      - name: Windows startup provider regression (isolated registry keys)
-        shell: pwsh
-        run: ./apps/desktop/tests/verify-startup-provider.ps1
       - name: Build installer
         working-directory: apps/desktop
         shell: pwsh
         run: |
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content unsigned-build.json
           npm run tauri build -- --bundles nsis --config unsigned-build.json
-      - name: Install headless browser
-        working-directory: apps/desktop
-        run: npx playwright install chromium
-      - name: Silent headless regression tests
-        working-directory: apps/desktop
-        run: npm run test:release
       - name: Checksums
         shell: pwsh
         run: Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } | Out-File apps/desktop/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt -Encoding ascii

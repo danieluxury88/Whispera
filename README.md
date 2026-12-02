@@ -189,6 +189,8 @@ Las pruebas de publicación corren con `npx playwright install chromium` y
 `npm run test:release` después de compilar. Usan IPC simulado y archivos sintéticos:
 no prueban el micrófono real ni el pegado en otras aplicaciones.
 
+En GitHub Actions, el escaneo de fuente corre primero; las pruebas de interfaz y Rust avanzan en paralelo. El instalador de Windows se genera solo cuando ambas pasan. La compilación Rust usa caché y los pushes nuevos cancelan builds beta obsoletos.
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE). Atribuciones de terceros, incluidos los modelos locales,

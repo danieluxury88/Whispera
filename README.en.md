@@ -189,6 +189,8 @@ Release tests run with `npx playwright install chromium` and `npm run test:relea
 building. They use mocked IPC and synthetic files: they do not test the real microphone or
 pasting into other applications.
 
+In GitHub Actions, the source scan runs first; UI and Rust tests then run in parallel. The Windows installer is built only after both pass. Rust builds use a cache, and newer pushes cancel obsolete beta builds.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Third-party attributions, including the local models, are in
