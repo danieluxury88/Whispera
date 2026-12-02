@@ -1,6 +1,6 @@
 # Privacy / Privacidad
 
-Last verified: 2026-12-01
+Last verified: 2026-12-02
 
 ## Transcription engine / Motor de transcripción
 
@@ -79,6 +79,16 @@ Ver detalles y límites en LIBRARY-INTEGRATION.md.
 The experimental fork's Windows reader speaks pasted or edited text with an installed desktop voice. It does not send text or audio to a provider; only voice and speed preferences are saved locally. See [fork behavior and limits](fork/READ-ALOUD.md).
 
 El lector de Windows del fork experimental lee texto pegado o editado con una voz instalada. No envía texto ni audio a proveedores; solo guarda localmente las preferencias de voz y velocidad. Consultá [diferencias y límites del fork](fork/READ-ALOUD.md).
+
+## AI usage / Uso de IA
+
+The experimental Windows fork can read ChatGPT/Codex rate limits through the installed Codex app-server. It sends only the local `account/rateLimits/read` request, creates no conversation or inference request, copies no credentials, and keeps the returned quota data in memory.
+
+Claude Code reporting is opt-in. When you connect it, Whispera adds a `statusLine` to Claude Code settings and saves a backup. Claude Code sends the status-line input to a local helper, which retains only quota percentages, reset times, optional gateway spend values, and receive time under `%APPDATA%\app.whispera.desktop.preview\ai-usage`. It discards transcripts, prompts, model details, session identifiers and paths. The helper makes no network requests. The optional WSL connector also writes the Claude settings in that WSL distribution and stores permission-restricted backups. Disconnecting restores the prior status line when it has not been changed outside Whispera; unrelated settings remain. No quota history is uploaded to Whispera. See [AI usage details](fork/AI-USAGE.md) and [WSL connector instructions](../scripts/README-connect-claude-wsl.md).
+
+La versión experimental para Windows puede leer las cuotas de ChatGPT/Codex mediante el app-server de Codex instalado. Envía solo la solicitud local `account/rateLimits/read`: no crea conversaciones ni solicitudes de inferencia, no copia credenciales y mantiene las cuotas en memoria.
+
+La conexión con Claude Code es opcional. Al conectarla, Whispera agrega `statusLine` a la configuración de Claude Code y guarda una copia de respaldo. Claude Code pasa los datos de esa barra a un ayudante local, que conserva solo porcentajes de cuotas, reinicios, gasto opcional de un gateway y hora de recepción en `%APPDATA%\app.whispera.desktop.preview\ai-usage`. Descarta transcripciones, indicaciones, modelos, identificadores de sesión y rutas. El ayudante no hace solicitudes de red. El conector opcional de WSL también cambia la configuración de Claude en esa distribución y guarda respaldos con permisos restringidos. Al desconectar, restaura la barra anterior si no se modificó fuera de Whispera; conserva los otros ajustes. Whispera no sube un historial de cuotas. Consultá [detalles del uso de IA](fork/AI-USAGE.md) y [la guía del conector WSL](../scripts/README-connect-claude-wsl.md).
 
 ## Video speech / Voz en videos
 

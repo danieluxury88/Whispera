@@ -23,6 +23,7 @@ suites.push('capture-fullscreen');
 suites.push('video-recovery');
 suites.push('video-processing');
 suites.push('whats-new');
+suites.push('ai-usage');
 suites.push('idle-heartbeat','ink-performance','ink-layer','capture-entry');
 const failures=[];
 try {

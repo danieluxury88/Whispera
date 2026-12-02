@@ -1,6 +1,6 @@
-> **Fork experimental de danieluxury88 — 0.3.0-readaloud.13.** Añade lectura local con voces de Windows y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen la lectura local exclusiva de este fork.
+> **Fork experimental de danieluxury88 — 0.3.0-readaloud.14.** Añade lectura local con voces de Windows, una vista local de cuotas de ChatGPT/Codex y Claude, y controles de privacidad propios. También incorpora la transcripción local del upstream. [Diferencias, privacidad y compilación](docs/fork/READ-ALOUD.md). Los instaladores enlazados abajo son del proyecto original y no incluyen las funciones exclusivas de este fork.
 
-Last verified: 2026-12-01
+Last verified: 2026-12-02
 
 <p align="center">
   <img src="apps/desktop/public/cristal/128x128.png" width="80" alt="Whispera" />
@@ -88,6 +88,7 @@ En los dos motores:
 | Capturas PNG | Resolución nativa, editor con anotaciones, copia directa al soltar |
 | Video por región | MP4/H.264 a 30 FPS, audio de la PC y/o micrófono, doble Esc para terminar |
 | Replay | Guarda los últimos segundos de la pantalla, apagado por defecto |
+| Uso de IA | Consulta cuotas de ChatGPT/Codex y Claude en Windows; no guarda conversaciones ni historial de consumo |
 | Atajos | Lectura del texto seleccionado con `Ctrl+Shift+R` o `Ctrl+Shift+Alt+R`, además de dictado, imagen, video y portapapeles |
 | Inicio con Windows | Arranca oculto en la bandeja |
 | Recuperación | Audio guardado de a poco y reintentos por fragmento |
@@ -189,7 +190,7 @@ Las pruebas de publicación corren con `npx playwright install chromium` y
 `npm run test:release` después de compilar. Usan IPC simulado y archivos sintéticos:
 no prueban el micrófono real ni el pegado en otras aplicaciones.
 
-En GitHub Actions, el escaneo de fuente corre primero; las pruebas de interfaz y Rust avanzan en paralelo. El instalador de Windows se genera solo cuando ambas pasan. La compilación Rust usa caché y los pushes nuevos cancelan builds beta obsoletos.
+En GitHub Actions, el escaneo de fuente corre primero; las pruebas de interfaz y Rust avanzan en paralelo. Las pruebas nativas incluyen el recolector privado de cuotas de Claude. El instalador de Windows se genera solo cuando ambas pasan. La compilación Rust usa caché y los pushes nuevos cancelan builds beta obsoletos.
 
 ## Licencia
 

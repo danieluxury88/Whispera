@@ -1,8 +1,8 @@
-# Whispera fork — 0.3.0-readaloud.13
+# Whispera fork — 0.3.0-readaloud.14
 
-Last verified: 2026-12-01
+Last verified: 2026-12-02
 
-This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.13 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq.
+This fork keeps a Windows-only local text reader and fork-specific privacy defaults while tracking upstream development. Version 0.3.0-readaloud.14 syncs the upstream desktop, capture, library and local transcription changes through Whispera v0.2.45. It adds on-device speech transcription with Parakeet v3 or Whisper large-v3-turbo; this is separate from text-to-speech. Local transcription uses Vulkan on Windows and Metal on macOS, while video transcription and imported non-WAV audio still use Groq. It also restores the local **Uso de IA** panel for ChatGPT/Codex and Claude account quotas; see [AI usage](AI-USAGE.md).
 
 - Choose **Use reading without Groq** in setup, then **Lectura**.
 - Press either configured reading shortcut to read selected text in Windows applications; the second shortcut is available for terminal selections. UI Automation reads the selection without replacing the clipboard.
@@ -30,3 +30,5 @@ Use the existing Node 22+/Rust MSVC/WebView2 build instructions on Windows. `bui
 `node tests/reader-protocol.mjs src-tauri/target/reader/WhisperaReader.exe` exercises the protocol silently. Native Rust input tests cover bounds; the browser fixture covers controls and reading edited history with mocked IPC. Full audible voice quality requires a manual test with non-sensitive text; automated checks intentionally do not play sound.
 
 The Windows CI workflow builds an unsigned experimental installer. A successful workflow is required before treating the installer as validated. No release is automatically published from this fork. The upstream macOS release workflow is restricted to the original repository; this preview delivers a Windows installer only.
+
+The AI usage collector is compiled from `src-tauri/native/ClaudeUsage.cs` by the Windows build and bundled as a local resource. Browser regression tests mock its IPC, while Windows Rust tests exercise quota parsing and the collector's privacy filtering.

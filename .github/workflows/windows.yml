@@ -73,6 +73,9 @@ jobs:
       - name: Local reader protocol tests (silent)
         shell: pwsh
         run: node apps/desktop/tests/reader-protocol.mjs apps/desktop/src-tauri/target/reader/WhisperaReader.exe
+      - name: Claude quota collector privacy tests (isolated fixtures)
+        shell: pwsh
+        run: node apps/desktop/tests/ai-usage-collector.mjs apps/desktop/src-tauri/target/reader/WhisperaClaudeUsage.exe
       - name: Windows startup provider regression (isolated registry keys)
         shell: pwsh
         run: ./apps/desktop/tests/verify-startup-provider.ps1

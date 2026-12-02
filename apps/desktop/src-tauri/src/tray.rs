@@ -189,6 +189,13 @@ pub fn run(app: &tauri::AppHandle, action: &str) {
                 let _ = app.emit_to("main", "reader-open", ());
             }
         }
+        "ai-usage" => {
+            if let Err(error) = crate::open_settings(app.clone()) {
+                let _ = app.state::<Store>().event(&error);
+            } else {
+                let _ = app.emit_to("main", "ai-usage-open", ());
+            }
+        }
         "settings" => { if let Err(error) = crate::open_settings(app.clone()) { let _ = app.state::<Store>().event(&error); } }
         "updates" => { let _ = crate::open_updates(app); }
         "recorder" => { tauri::async_runtime::spawn_blocking(move || { let _ = crate::show_recorder(app); }); }

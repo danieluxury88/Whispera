@@ -44,10 +44,12 @@ import LibrarySettings from './LibrarySettings';
 import ApplicationSettings from './ApplicationSettings';
 import { credentialStore, isMac } from './platform';
 import { openWhatsNew } from './whats-new/whats-new-store';
+import AIUsagePanel from './AIUsagePanel';
 
 const routes = [
   { id: "transcription", name: "Transcripción", icon: AudioLines, group: "Preferencias" },
   { id: "reading", name: "Lectura", icon: Headphones },
+  { id: "ai-usage", name: "Uso de IA", icon: Activity },
   { id: "appearance", name: "Apariencia", icon: Palette },
   { id: "hotkey", name: "Atajos", icon: Keyboard },
   { id: "screen", name: "Capturas y video", icon: Play },
@@ -62,6 +64,7 @@ const routes = [
 type Route = typeof routes[number]["id"];
 const descriptions: Record<Route, string> = {
   reading: "Escuchá tus textos con las voces locales de Windows.",
+  'ai-usage': "Las cuotas de ChatGPT/Codex y Claude, en un solo lugar.",
   transcription: "Tu voz, con tus preferencias.", dictionary: "Las palabras que tienen que salir bien.",
   appearance: "Tus indicadores, a tu manera.",
   hotkey: "Dictado, video y capturas, cada uno con su combinación.", history: "Transcripciones, capturas y videos, en un lugar.",
@@ -112,6 +115,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
     return()=>{alive=false;};
   },[route]);
   useEffect(()=>{if(!api.native)return;let alive=true;let off:(()=>void)|undefined;void listenUpdate('updater-open',()=>{if(alive)setRoute('updates');},{target:'main'}).then(remove=>{if(alive)off=remove;else remove();});return()=>{alive=false;off?.();};},[]);
+  useEffect(()=>{if(!api.native)return;let alive=true;let off:(()=>void)|undefined;void listenUpdate('ai-usage-open',()=>{if(alive)setRoute('ai-usage');},{target:'main'}).then(remove=>{if(alive)off=remove;else remove();});return()=>{alive=false;off?.();};},[]);
   useEffect(()=>{if(!api.native)return;let alive=true;const removers:(()=>void)[]=[];void Promise.all([
     listenUpdate('reader-open',()=>{if(!alive)return;setRoute('reading');setMessage('');void invoke<string>('reader_last_selection').then(text=>{if(alive&&text)setReaderText(text);}).catch(error=>{if(alive)setMessage(String(error));});},{target:'main'}),
     listenUpdate('reader-selection-read',()=>{void invoke<string>('reader_last_selection').then(text=>{if(alive)setReaderText(text);}).catch(()=>{});},{target:'main'}),
@@ -151,6 +155,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         {message && <div className="notice" role="status">{message}<button aria-label="Cerrar aviso" onClick={() => setMessage("")}><X size={14} /></button></div>}
         <div className="settings-section">
         {route==='reading'&&<ReaderPanel text={readerText} onTextChange={setReaderText} savedVoice={data.settings.readerVoice} savedRate={data.settings.readerRate}/>}
+        {route==='ai-usage'&&<AIUsagePanel/>}
         {route==='updates'&&<><p role="status">Versión experimental de danieluxury88. Las actualizaciones del proyecto original están desactivadas para conservar la lectura local.</p><button className="update-whats-new" onClick={()=>openWhatsNew(updater.status.currentVersion)}><Sparkles size={16}/>Ver novedades</button></>}
         {route==='application'&&<ApplicationSettings/>}
         {route === 'screen' && <ScreenRecorder />}

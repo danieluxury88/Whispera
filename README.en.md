@@ -1,6 +1,6 @@
-> **Experimental fork by danieluxury88 — 0.3.0-readaloud.13.** Adds Windows local text-to-speech and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's local reader.
+> **Experimental fork by danieluxury88 — 0.3.0-readaloud.14.** Adds Windows local text-to-speech, a local ChatGPT/Codex and Claude quota view, and fork-specific privacy defaults. It also includes upstream on-device transcription. [Fork behavior, privacy and build notes](docs/fork/READ-ALOUD.md). The download links below point to the original project and do not include this fork's exclusive features.
 
-Last verified: 2026-12-01
+Last verified: 2026-12-02
 
 <p align="center">
   <img src="apps/desktop/public/cristal/128x128.png" width="80" alt="Whispera" />
@@ -88,6 +88,7 @@ With both engines:
 | PNG screenshots | Native resolution, annotation editor, direct copy on release |
 | Region video | MP4/H.264 at 30 FPS, system and/or microphone audio, double Esc to finish |
 | Replay | Saves the last seconds of the screen, off by default |
+| AI usage | Shows ChatGPT/Codex and Claude account quotas on Windows; stores no conversations or usage history |
 | Shortcuts | Read selected text with `Ctrl+Shift+R` or `Ctrl+Shift+Alt+R`, plus dictation, image, video and clipboard |
 | Start with Windows | Starts hidden in the tray |
 | Recovery | Audio saved progressively and per-part retries |
@@ -189,7 +190,7 @@ Release tests run with `npx playwright install chromium` and `npm run test:relea
 building. They use mocked IPC and synthetic files: they do not test the real microphone or
 pasting into other applications.
 
-In GitHub Actions, the source scan runs first; UI and Rust tests then run in parallel. The Windows installer is built only after both pass. Rust builds use a cache, and newer pushes cancel obsolete beta builds.
+In GitHub Actions, the source scan runs first; UI and Rust tests then run in parallel. Native tests include the Claude quota collector privacy fixture. The Windows installer is built only after both pass. Rust builds use a cache, and newer pushes cancel obsolete beta builds.
 
 ## License
 

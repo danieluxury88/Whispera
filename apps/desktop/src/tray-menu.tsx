@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Mic, Video, ScanLine, ClipboardList, FileAudio, Settings, RefreshCw, Power, ArrowUpCircle, Headphones } from "lucide-react";
+import { Mic, Video, ScanLine, ClipboardList, FileAudio, Settings, RefreshCw, Power, ArrowUpCircle, Headphones, Activity } from "lucide-react";
 import "@fontsource-variable/instrument-sans";
 import { applyAppTheme } from "./app-theme-data";
 import "./tray-menu.css";
@@ -97,6 +97,7 @@ function TrayMenu() {
       <div className="tm-group">
         <Row icon={<ClipboardList size={16} strokeWidth={1.5} />} label="Portapapeles" keys={state.shortcuts.library} action="library" run={run} />
         <Row icon={<FileAudio size={16} strokeWidth={1.5} />} label="Transcribir archivo…" action="import" run={run} />
+        <Row icon={<Activity size={16} strokeWidth={1.5} />} label="Uso de IA" action="ai-usage" run={run} />
       </div>
       <div className="tm-group">
         <Row icon={<Settings size={16} strokeWidth={1.5} />} label="Configuración" action="settings" run={run} />
