@@ -61,6 +61,9 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: windows-beta-tests
           cache-on-failure: true
+      - name: Install frontend resources
+        working-directory: apps/desktop
+        run: npm ci
       - name: Install clipboard renderer resources (no Electron download)
         working-directory: apps/desktop/vendor/edge-drop
         run: npm ci --ignore-scripts
