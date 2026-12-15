@@ -1,3 +1,4 @@
+import {chooseOption} from './tests/select-option.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, readFile, realpath, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -120,31 +121,31 @@ try {
     await page.getByRole('heading', {name: 'Tu voz, tu configuraci\u00f3n'}).waitFor();
     assert.match(await page.locator('.setup-step').innerText(), mac ? /Keychain de macOS/ : /credenciales de Windows/);
     if (mac) assert.doesNotMatch(await page.locator('.setup-shell').innerText(), /Windows/);
-    await page.getByLabel('Language / Idioma').selectOption('en');
+    await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'en');
     assert.match(await page.locator('.setup-step').innerText(), mac ? /macOS Keychain/ : /Windows Credential Manager/);
     await page.getByRole('button', {name: 'Continue', exact: true}).click();
     await page.getByText(mac ? 'Key saved in macOS Keychain' : 'Key saved in Windows', {exact: true}).waitFor();
-    await page.getByLabel('Language / Idioma').selectOption('es');
+    await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'es');
     await page.getByText(mac ? 'Clave guardada en Keychain de macOS' : 'Clave guardada en Windows', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Continuar', exact: true}).click();
     await page.getByRole('heading', {name: 'Prepar\u00e1 tu primer dictado'}).waitFor();
     assert.match(await page.locator('#setup-hotkey').inputValue(), new RegExp(`${key} \\+ Shift \\+ D`));
     assert.match(await page.locator('.setup-step').innerText(), new RegExp(`Micr.fono predeterminado de ${mac ? 'macOS' : 'Windows'}:`));
-    await page.getByLabel('Language / Idioma').selectOption('en');
+    await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'en');
     if (mac) {
       const permissions = page.getByRole('region', {name: 'macOS permissions'});
       await permissions.locator('label').filter({hasText: 'Microphone'}).waitFor();
       await permissions.locator('label').filter({hasText: 'Screen recording'}).waitFor();
       await permissions.locator('label').filter({hasText: 'Accessibility'}).waitFor();
       await permissionScreenshots(page, 'setup', 'en');
-      await page.getByLabel('Language / Idioma').selectOption('es');
+      await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'es');
       await permissionScreenshots(page, 'setup');
-      await page.getByLabel('Language / Idioma').selectOption('en');
+      await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'en');
       await permissions.locator('.form-row').filter({hasText: 'Microphone'}).getByRole('button', {name: 'Allow', exact: true}).click();
       await permissions.locator('.form-row').filter({hasText: 'Accessibility'}).getByRole('button', {name: 'Allow', exact: true}).click();
       assert.deepEqual((await calls(page, 'platform_request_permission')).map(call => call.args), [{kind: 'microphone', settings: false}, {kind: 'accessibility', settings: true}]);
       await permissions.getByRole('button', {name: 'Check permissions', exact: true}).click();
-      await page.getByLabel('Language / Idioma').selectOption('es');
+      await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'es');
       await page.getByRole('region', {name: 'Permisos de macOS'}).locator('label').filter({hasText: 'Accesibilidad'}).waitFor();
       assert.doesNotMatch(await page.locator('.setup-step').innerText(), /Windows/);
     } else {
@@ -155,12 +156,12 @@ try {
       await page.setViewportSize({width, height: 720});
       await fits(page, '.setup-shell');
     }
-    await page.getByLabel('Language / Idioma').selectOption('es');
+    await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),'es');
     await page.getByRole('button', {name: 'Continuar', exact: true}).click();
     await page.getByRole('heading', {name: 'Listo para dictar', exact: true}).waitFor();
     assert.deepEqual((await calls(page, 'set_startup')).map(call => call.args), [{enabled: false}]);
     for (const lang of ['es', 'en']) {
-      await page.getByLabel('Language / Idioma').selectOption(lang);
+      await chooseOption(page,page.getByRole('button',{name:/Language \/ Idioma/}),lang);
       const finalLabel = lang === 'es' ? mac ? 'Ir a la barra de men\u00fas' : 'Ir a la bandeja' : mac ? 'Continue in menu bar' : 'Continue in tray';
       const finish = page.getByRole('button', {name: finalLabel, exact: true});
       await finish.waitFor();
@@ -216,7 +217,7 @@ try {
       const selection = await pageFor(platform, {kind: 'image'});
       await selection.setViewportSize({width: 640, height: 480});
       await selection.goto(`${base}/overlay.html?view=screen-select`);
-      await selection.getByText(`${key}+A: pantalla completa`, {exact: true}).waitFor();
+      await selection.getByText(`${key}+A`, {exact: true}).waitFor();
       await selection.mouse.move(60, 100);
       await selection.mouse.down();
       await selection.mouse.move(220, 210);
@@ -264,12 +265,12 @@ try {
       assert.deepEqual((await calls(ink, 'screen_image_export')).slice(-2).map(call => call.args.action), ['copy', 'save']);
     }
     await noEffects(ink);
-    await ink.goto(`${base}/overlay.html?view=screen-hud`);
-    await ink.setViewportSize({width: 297, height: 56});
+    await ink.setViewportSize({width: 560, height: 140});
+    await ink.goto(`${base}/overlay.html?view=screen-tools`);
     await ink.getByRole('button', {name: 'Copiar', exact: true}).waitFor();
     assert.equal(await ink.getByRole('button', {name: 'Copiar', exact: true}).getAttribute('title'), `Copiar (${key}+C)`);
-    assert.equal(await ink.getByLabel('Guardar imagen').getAttribute('title'), `Guardar PNG (${key}+S)`);
-    await fits(ink, '.capture-image-actions');
+    assert.equal(await ink.getByLabel('Deshacer').getAttribute('title'), `Deshacer (${key}+Z)`);
+    await fits(ink, '.arch-dock-bottom');
     await ink.close();
 
     const trim = await pageFor(platform);

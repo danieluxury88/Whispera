@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -6,8 +6,8 @@ import { MotionConfig } from 'motion/react';
 import { Mic, Copy, Check, AlertCircle } from 'lucide-react';
 import ControlledFolder from './ControlledFolder';
 import IndicatorArtwork from './IndicatorArtwork';
-import RealisticFolder from './RealisticFolder';
 import FolderControls from './FolderControls';
+const RealisticFolder = lazy(() => import('./RealisticFolder'));
 import { native, readSettings, type Settings } from './client';
 import { contrastInk } from './palette';
 import './floating-recorder.css';
@@ -16,51 +16,125 @@ import {visiblePoll} from './visible-poll';
 
 type State = { phase: string; seconds: number; error: string; text: string; muted: boolean; progress: string };
 const labels: Record<string, string> = { idle: 'Listo', recording: 'Grabando', paused: 'En pausa', processing: 'Transcribiendo', ready: 'Audio guardado', done: 'Transcripción lista', error: 'Revisar audio' };
+const RECORDER_SETTINGS_CACHE = 'whispera.recorder.settings.v1';
+function readCachedSettings(): Settings | undefined {
+  try {
+    const raw = localStorage.getItem(RECORDER_SETTINGS_CACHE);
+    return raw ? (JSON.parse(raw) as Settings) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function cacheSettings(value: Settings) {
+  try { localStorage.setItem(RECORDER_SETTINGS_CACHE, JSON.stringify(value)); } catch {}
+}
 export default function FloatingRecorder() {
   const [state, setState] = useState<State>({ phase: 'idle', seconds: 0, error: '', text: '', muted: false, progress: '' });
-  const [settings, setSettings] = useState<Settings>();
+  const [settings, setSettings] = useState<Settings | undefined>(readCachedSettings);
   const [step, setStep] = useState(0);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const syncRegionRef = useRef<((withSettle?: boolean) => void) | null>(null);
   const scale = settings?.recorderScale ?? .85;
   useEffect(() => { if(native) void invoke('recorder_size',{scale}).catch(e=>setError(String(e))); },[scale]);
   useEffect(() => {
     if(!native)return;
-    let pending=false; let disposed=false; let previous='';let dirty=false;let last=0;let settlingUntil=0;let timer:ReturnType<typeof setTimeout>|undefined;
+    let pending=false; let disposed=false; let previous=''; let dirty=false; let last=0;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    // Follow the spring animation of the controls (they slide out of the folder) for a short
+    // burst, so the Win32 region never freezes mid-flight and clips a button. Identical shapes
+    // are skipped before IPC, and nothing runs once the burst ends.
+    let burstTimer:ReturnType<typeof setTimeout>|undefined;
+    let burstUntil=0;
+    const clearTimers=()=>{
+      clearTimeout(timer); timer=undefined;
+      clearTimeout(burstTimer); burstTimer=undefined;
+    };
     const refresh=async()=>{
       timer=undefined;
       if(disposed||document.hidden)return;
-      if(pending){dirty=true;return;}dirty=false;last=performance.now();
+      if(pending){dirty=true;return;}
+      dirty=false; last=performance.now();
       const rects=Array.from(document.querySelectorAll('[data-hit], [data-slot="folder-card"], .glass-control:not([disabled]), .float-actions button, .float-error, .float-cancel'))
         .map(el=>el.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
       const signature=JSON.stringify(rects.map(r=>[r.x,r.y,r.width,r.height].map(Math.round)));
-      if(signature===previous||!rects.length){if(performance.now()<settlingUntil)schedule();return;} pending=true;
-      try{await invoke('recorder_region',{rects});previous=signature;}catch(e){if(!disposed)setError(String(e));}finally{pending=false;if(dirty||performance.now()<settlingUntil)schedule();}
+      if(signature===previous||!rects.length)return;
+      pending=true;
+      try{await invoke('recorder_region',{rects});previous=signature;}
+      catch(e){if(!disposed)setError(String(e));}
+      finally{pending=false;if(dirty)schedule();}
     };
-    const schedule=()=>{if(disposed||document.hidden||timer!==undefined)return;timer=setTimeout(refresh,Math.max(0,50-(performance.now()-last)));};
-    const changed=()=>{settlingUntil=performance.now()+300;schedule();};
+    const schedule=()=>{
+      if(disposed||document.hidden||timer!==undefined)return;
+      timer=setTimeout(refresh,Math.max(0,50-(performance.now()-last)));
+    };
+    const trigger=(withSettle=false)=>{
+      if(disposed)return;
+      if(document.hidden){previous='';clearTimers();return;}
+      schedule();
+      if(withSettle){
+        burstUntil=performance.now()+1200;
+        if(burstTimer===undefined)burstTimer=setTimeout(tick,60);
+      }
+    };
+    const tick=()=>{
+      burstTimer=undefined;
+      if(disposed||document.hidden)return;
+      schedule();
+      if(performance.now()<burstUntil)burstTimer=setTimeout(tick,60);
+    };
+    const shown=()=>{previous='';trigger(true);};
     const root=document.querySelector('.floating-recorder')!;
-    const observer=new MutationObserver(changed);observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','disabled','data-phase']});
-    const resize=new ResizeObserver(changed);resize.observe(root);
-    root.addEventListener('transitionend',changed);root.addEventListener('animationend',changed);
-    window.addEventListener('resize',changed);document.addEventListener('visibilitychange',changed);changed();
-    return()=>{disposed=true;clearTimeout(timer);observer.disconnect();resize.disconnect();root.removeEventListener('transitionend',changed);root.removeEventListener('animationend',changed);window.removeEventListener('resize',changed);document.removeEventListener('visibilitychange',changed);};
+    let observedRig:Element|null=null;
+    const styleObserver=new MutationObserver(()=>trigger(false));
+    styleObserver.observe(root,{attributes:true,attributeFilter:['style']});
+    const attachRig=()=>{
+      const rig=root.querySelector('.float-rig');
+      if(rig&&rig!==observedRig){
+        observedRig=rig;
+        styleObserver.observe(rig,{attributes:true,attributeFilter:['style']});
+      }
+    };
+    attachRig();
+    // Observe structural/state changes only (never subtree `style`, which Framer Motion mutates at 60 fps).
+    const observer=new MutationObserver(()=>{attachRig();trigger(true);});
+    observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['class','disabled','data-phase','data-open','data-placement','data-artwork']});
+    const resize=new ResizeObserver(()=>trigger(false));resize.observe(root);
+    const onResize=()=>trigger(false);
+    const onVisibility=()=>trigger(true);
+    window.addEventListener('resize',onResize);document.addEventListener('visibilitychange',onVisibility);
+    syncRegionRef.current=trigger;
+    trigger(true);
+    const unlistenShown=listen('recorder-shown',shown).catch(()=>undefined);
+    return()=>{
+      disposed=true;syncRegionRef.current=null;clearTimers();
+      observer.disconnect();styleObserver.disconnect();resize.disconnect();
+      window.removeEventListener('resize',onResize);document.removeEventListener('visibilitychange',onVisibility);
+      void unlistenShown.then(off=>off?.());
+    };
   },[]);
+  useEffect(() => {
+    syncRegionRef.current?.(true);
+  }, [state.phase, open, scale, settings?.placement, settings?.dictationArtwork, Boolean(error || state.error)]);
   const recording = ['recording', 'paused'].includes(state.phase);
   useEffect(() => {
-    let disposed = false; let refreshed = 0;
+    let disposed = false; let refreshed = 0; let phase = 'idle';
+    const active = () => phase === 'recording' || phase === 'paused' || phase === 'processing';
     async function poll() {
       try {
-        if (native) { const value = await invoke<State>('recording_state'); if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
-        if (Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) setSettings(previous=>shallowEqual(previous,value)?previous:value); refreshed = Date.now(); }
+        if (native) { const value = await invoke<State>('recording_state'); phase = value.phase; if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
+        // Settings only change from Configuración: never re-read them every tick while dictating.
+        if (!active() && Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); }
       } catch (e) { if (!disposed) setError(String(e)); }
     }
-    const stop=visiblePoll(poll,250);
-    // Rust announces phase changes immediately (dictation shortcut); the poll stays as a fallback.
-    const unlisten=native?listen('recording-changed',()=>{void poll();}).catch(()=>undefined):Promise.resolve(undefined);
-    return () => { disposed = true;stop();void unlisten.then(off=>off?.()); };
+    // Fast ticks only while the timer/progress is moving; Rust pushes every phase change
+    // ('recording-changed'), so at rest a slow fallback is enough.
+    const stop=visiblePoll(poll,()=>active()?250:5000);
+    const unlisten=native?listen('recording-changed',()=>stop.kick()).catch(()=>undefined):Promise.resolve(undefined);
+    const unlistenShown=native?listen('recorder-shown',()=>{refreshed=0;stop.kick();}).catch(()=>undefined):Promise.resolve(undefined);
+    return () => { disposed = true;stop();void unlisten.then(off=>off?.());void unlistenShown.then(off=>off?.()); };
   }, []);
   useEffect(() => {
     if (state.phase !== 'recording' && state.phase !== 'processing') return;
@@ -69,7 +143,7 @@ export default function FloatingRecorder() {
   }, [state.phase]);
   useEffect(() => {
     if (!recording) { setOpen(false); return; }
-    const timer = setTimeout(() => setOpen(true), 160); return () => clearTimeout(timer);
+    const timer = setTimeout(() => setOpen(true), 40); return () => clearTimeout(timer);
   }, [recording]);
   useEffect(() => setCopied(false), [state.text]);
   async function run(command: string, args?: Record<string, unknown>) {
@@ -83,19 +157,19 @@ export default function FloatingRecorder() {
     if (!native || e.button !== 0 || (e.target as Element).closest('button, a, input')) return;
     e.preventDefault(); void getCurrentWindow().startDragging().catch(e => setError(String(e)));
   }
-  const color = settings?.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings?.color??'#9024DC');
+  const color = settings ? (settings.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings.color??'#1c1c1e')) : '#1c1c1e';
   const visual = recording ? 'hover' : state.phase === 'processing' ? (step % 2 ? 'open' : 'rest') : 'rest';
   const time = `${Math.floor(state.seconds / 60).toString().padStart(2, '0')}:${Math.floor(state.seconds % 60).toString().padStart(2, '0')}`;
   return <main className="floating-recorder" data-phase={state.phase} aria-label="Grabadora flotante" style={{ transform: `scale(${scale})`, transformOrigin: 'top left', '--folder-color': color, '--folder-ink': contrastInk(color), '--metallic-ink':(settings?.metallicOriginal??true)?'#f4f4f6':contrastInk(color) } as CSSProperties}>
-    <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings?.dictationArtwork??'original'} onMouseDown={drag}>
-      {settings?.dictationArtwork==='realistic'?<RealisticFolder color={settings?.artworkColors?.realistic} time={time} mode={recording?'listening':state.phase==='processing'?'transcribing':state.phase==='done'?'complete':'idle'} fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings?.pattern ?? 'wave'} size="md" />}/>:settings?.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={settings.metallicOriginal??true} color={color} active={state.phase==='recording'||state.phase==='processing'}/>:<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings?.pattern ?? 'wave'} size="md" />}
-      <FolderControls color="black" customColor={color} open={open} placement={settings?.placement ?? 'right'} muted={state.muted} paused={state.phase === 'paused'} onMute={() => void run('recording_action', { action: 'mute' })} onPause={() => void run('recording_action', { action: 'pause' })} onStop={() => void run('recording_action', { action: 'stop' })} />
+    {settings && <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings.dictationArtwork??'original'} onMouseDown={drag}>
+      {settings.dictationArtwork==='realistic'?<Suspense fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}><RealisticFolder color={settings.artworkColors?.realistic} time={time} mode={recording?'listening':state.phase==='processing'?'transcribing':state.phase==='done'?'complete':'idle'} fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}/></Suspense>:settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={settings.metallicOriginal??true} color={color} active={state.phase==='recording'||state.phase==='processing'}/>:<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}
+      <FolderControls color="black" customColor={color} open={open} placement={settings.placement ?? 'right'} muted={state.muted} paused={state.phase === 'paused'} onMute={() => void run('recording_action', { action: 'mute' })} onPause={() => void run('recording_action', { action: 'pause' })} onStop={() => void run('recording_action', { action: 'stop' })} />
       <div className="float-readout"><span role="status" title={state.progress || labels[state.phase]}><i data-phase={state.phase} />{labels[state.phase]}</span><output aria-label="Tiempo grabado">{time}</output></div>
       <div className="float-actions">
         {!recording && state.phase !== 'processing' && <button aria-label="Grabar" title="Grabar" disabled={busy || !native} onClick={() => run('recording_action', { action: 'start' })}><Mic /></button>}
         {state.phase === 'done' && <button aria-label="Copiar transcripción" title={copied ? 'Copiado' : 'Copiar transcripción'} onClick={async () => { if (await run('copy_recording')) setCopied(true); }}>{copied ? <Check /> : <Copy />}</button>}
       </div>
       {(error || state.error) && <button className="float-error" role="alert" title={error || state.error} onClick={() => run('open_recording_details')}><AlertCircle size={14} /><span>{error || state.error}</span></button>}
-    </div></MotionConfig>
+    </div></MotionConfig>}
   </main>;
 }

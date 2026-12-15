@@ -1,5 +1,5 @@
 import ReplaySettings from './ReplaySettings';
-import { FolderOpen, RotateCcw } from 'lucide-react';
+import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import {shallowEqual} from './shallow-equal';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -11,6 +11,9 @@ import { type CapturePreferences as Preferences, defaultCapturePreferences, Vide
 import { commandKey, isMac, systemName } from './platform';
 
 type Status = { phase: string; seconds: number; path: string; error: string; copied: boolean; notice?: string };
+type PendingVideo = { id: string; error: string; bytes: number; modified: number };
+const pendingDate = (seconds: number) => seconds ? new Date(seconds * 1000).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Sin fecha';
+const pendingSize = (bytes: number) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 export {ScreenOverlay,ScreenSelection,ScreenIndicator} from './ScreenCaptureViews';
 
 export default function ScreenRecorder() {
@@ -26,11 +29,12 @@ export default function ScreenRecorder() {
   });
   const changePreferences=(p:Preferences)=>{setPreferences(p);autosave.queue(p);};
   const [status, setStatus] = useState<Status>({ phase: 'idle', seconds: 0, path: '', error: '', copied: false });
-  const [pending, setPending] = useState<{id:string;error:string}[]>([]);
+  const [pending, setPending] = useState<PendingVideo[]>([]);
+  const [discarding, setDiscarding] = useState<string | null>(null);
   useEffect(()=>{
     if(!native)return;
     let alive=true;
-    const refresh=()=>{if(document.visibilityState==='visible')void invoke<{id:string;error:string}[]>('screen_pending').then(value=>{if(alive&&Array.isArray(value))setPending(value);}).catch(()=>{});};
+    const refresh=()=>{if(document.visibilityState==='visible')void invoke<PendingVideo[]>('screen_pending').then(value=>{if(alive&&Array.isArray(value))setPending(value);}).catch(()=>{});};
     refresh();const timer=setInterval(refresh,5000);
     return()=>{alive=false;clearInterval(timer);};
   },[]);
@@ -61,11 +65,17 @@ export default function ScreenRecorder() {
     {preferencesError&&<p className="notice" role="alert">No se pudieron cargar las preferencias: {preferencesError} <button onClick={()=>setPreferencesAttempt(value=>value+1)}>Volver a cargar preferencias</button></p>}
     <>
       <h3>Audio predeterminado</h3>
-      <VideoAudioSettings value={preferences.audio} disabled={occupied||busy} onChange={audio=>changePreferences({...preferences,audio})}/>
+      <div className="swift-group">
+        <div className="swift-row">
+          <VideoAudioSettings value={preferences.audio} disabled={occupied||busy} onChange={audio=>changePreferences({...preferences,audio})}/>
+        </div>
+      </div>
       <h3>Capturas de imagen</h3>
-      {!isMac && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
-      <div className="form-row"><label htmlFor="image-auto-copy">Copiar al soltar la selección<span>Va directo al portapapeles, sin abrir el editor.</span></label><SettingsSwitch id="image-auto-copy" label="Copiar al soltar la selección" checked={preferences.image_auto_copy} disabled={occupied||busy} onChange={image_auto_copy=>changePreferences({...preferences,image_auto_copy})}/></div>
-      <div className="form-row"><label htmlFor="screen-frame-color">Color del recuadro<span>Para capturas y video. Blanco por defecto.</span></label><input id="screen-frame-color" type="color" value={preferences.frame_color} disabled={occupied||busy} onChange={e=>changePreferences({...preferences,frame_color:e.target.value})}/></div>
+      <div className="swift-group">
+        {!isMac && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
+        <div className="form-row"><label htmlFor="image-auto-copy">Copiar al soltar la selección<span>Va directo al portapapeles, sin abrir el editor.</span></label><SettingsSwitch id="image-auto-copy" label="Copiar al soltar la selección" checked={preferences.image_auto_copy} disabled={occupied||busy} onChange={image_auto_copy=>changePreferences({...preferences,image_auto_copy})}/></div>
+        <div className="form-row"><label htmlFor="screen-frame-color">Color del recuadro<span>Para capturas y video. Blanco por defecto.</span></label><input id="screen-frame-color" type="color" value={preferences.frame_color} disabled={occupied||busy} onChange={e=>changePreferences({...preferences,frame_color:e.target.value})}/></div>
+      </div>
       <AutoSaveStatus save={autosave}/>
       <p className="muted-note">Seleccioná el área y grabá. Al detener, el video queda en el portapapeles para pegar con {commandKey}+V en aplicaciones que admitan archivos. Se conserva una copia temporal en esta computadora.</p>
     </>
@@ -80,7 +90,19 @@ export default function ScreenRecorder() {
 
     {status.path && !occupied && <div className="screen-result"><p>{status.copied ? `Video copiado. Pegalo con ${commandKey}+V.` : 'Video disponible. Podés volver a copiarlo.'}</p><button onClick={() => void run(() => invoke('screen_copy'), 'Video copiado para pegar.')}>Copiar video</button><button onClick={() => void run(() => invoke('screen_reveal'))}>Ver archivo temporal</button></div>}
     {(message || status.error) && <p role="status" className="notice">{message || status.error}</p>}
-    {pending.length>0&&<section aria-label="Videos pendientes de recuperación"><h3>Videos pendientes de recuperación</h3>{pending.map(item=><div className="form-row" key={item.id}><p>{item.error}</p><button disabled={busy} title="Arma el video con los originales, lo copia y lo agrega a la biblioteca con su transcripción" onClick={()=>void run(async()=>{await invoke('screen_pending_recover',{id:item.id});setPending(list=>list.filter(entry=>entry.id!==item.id));},'Video recuperado y copiado. Ya está en la biblioteca.')}><RotateCcw size={16}/>Recuperar video</button><button disabled={busy} title="Ver originales conservados" onClick={()=>void run(()=>invoke('screen_pending_reveal',{id:item.id}))}><FolderOpen size={16}/>Ver originales</button></div>)}</section>}
+    {pending.length>0&&<section className="pending-videos" aria-label="Videos pendientes de recuperación">
+      <h3>Videos pendientes de recuperación</h3>
+      <ul>{pending.map(item=><li key={item.id}>
+        <div className="pending-video-text"><strong>{pendingDate(item.modified)}<span>{pendingSize(item.bytes)}</span></strong><p>{item.error}</p></div>
+        <div className="pending-video-actions">
+          <button disabled={busy} title="Arma el video con los originales, lo copia y lo agrega a la biblioteca con su transcripción" onClick={()=>void run(async()=>{await invoke('screen_pending_recover',{id:item.id});setPending(list=>list.filter(entry=>entry.id!==item.id));},'Video recuperado y copiado. Ya está en la biblioteca.')}><RotateCcw size={16}/>Recuperar</button>
+          <button className="icon-button" disabled={busy} aria-label="Ver originales" title="Ver originales conservados" onClick={()=>void run(()=>invoke('screen_pending_reveal',{id:item.id}))}><FolderOpen size={16}/></button>
+          {discarding===item.id
+            ? <button className="pending-video-confirm" disabled={busy} autoFocus onBlur={()=>setDiscarding(null)} onClick={()=>{setDiscarding(null);void run(async()=>{await invoke('screen_pending_discard',{id:item.id});setPending(list=>list.filter(entry=>entry.id!==item.id));},'Grabación descartada.');}}>Borrar originales</button>
+            : <button className="icon-button" disabled={busy} aria-label="Descartar" title="Descartar: borra los originales de esta grabación" onClick={()=>setDiscarding(item.id)}><Trash2 size={16}/></button>}
+        </div>
+      </li>)}</ul>
+    </section>}
     <ReplaySettings/>
     {!native && <p>La captura de pantalla requiere la aplicación de {systemName}.</p>}
   </section>;

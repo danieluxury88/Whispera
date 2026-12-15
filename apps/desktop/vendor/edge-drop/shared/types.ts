@@ -92,8 +92,8 @@ export interface FileEntry {
 export interface ClipboardItemDto extends Omit<ClipboardItem, 'data'> {
   data:
   | { kind: 'text'; text: string; html?: string; isUrl: boolean; isColor?: boolean; hasFullPayload?: boolean; previewText?: string }
-  | ({ kind: 'image'; preview: string } & ClipboardImageFields)
-  | { kind: 'image-collection'; images: Array<ClipboardImageFields & { preview: string }> }
+  | ({ kind: 'image'; preview: string; thumb?: string } & ClipboardImageFields)
+  | { kind: 'image-collection'; images: Array<ClipboardImageFields & { preview: string; thumb?: string }> }
   | { kind: 'files'; paths: string[]; previews?: string[]; entries?: FileEntry[]; processing?:VideoProcessing }
 }
 
@@ -245,7 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showEdgeLocationHint: false,
   soundEffects: true,
   lastSeenChangelogVersion: undefined,
-  hoverActivation: true,
+  hoverActivation: false,
   fontSizeScale: 1.0,
   autoUpdates: true,
   updateMode: 'auto',

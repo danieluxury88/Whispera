@@ -89,7 +89,7 @@ With both engines:
 | Region video | MP4/H.264 at 30 FPS, system and/or microphone audio, double Esc to finish |
 | Replay | Saves the last seconds of the screen, off by default |
 | AI usage | Shows ChatGPT/Codex and Claude account quotas on Windows; stores no conversations or usage history |
-| Shortcuts | Read selected text with `Ctrl+Shift+R` or `Ctrl+Shift+Alt+R`, plus dictation, image, video and clipboard |
+| Shortcuts | Read selected text with `Ctrl+Shift+R`, plus dictation, image, video and clipboard |
 | Start with Windows | Starts hidden in the tray |
 | Recovery | Audio saved progressively and per-part retries |
 

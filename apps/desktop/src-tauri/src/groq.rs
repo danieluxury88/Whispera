@@ -1,60 +1,194 @@
 use crate::storage::{Rule, Settings};
 use reqwest::multipart;
-use std::{path::Path, sync::OnceLock};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT.get_or_init(|| reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(180))
+        // An unreachable network fails in seconds instead of holding "processing"
+        // for the whole request timeout.
+        .connect_timeout(std::time::Duration::from_secs(8))
         .pool_idle_timeout(std::time::Duration::from_secs(120))
         .build().map_err(|_| "No se pudo iniciar la conexion".to_owned()))
         .as_ref().map_err(Clone::clone)
 }
 
+/// Opens the connection to Groq ahead of the upload: resolving the name and the TLS
+/// handshake otherwise happen after the user stopped speaking. Nothing is sent but an
+/// unauthenticated request for the service root; its answer is discarded.
+pub fn warm() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let Ok(mut last) = LAST.lock() else { return; };
+        // A pooled connection stays usable for a while; do not reopen it per keypress.
+        if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(45)) { return; }
+        *last = Some(std::time::Instant::now());
+    }
+    let Ok(client) = client() else { return; };
+    tauri::async_runtime::spawn(async move {
+        let _ = client.head("https://api.groq.com/").timeout(std::time::Duration::from_secs(5)).send().await;
+    });
+}
+
+static CACHED_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new("Whispera.Desktop.Preview", "groq")
         .map_err(|_| "No se pudo abrir el almacen seguro de credenciales del sistema".into())
 }
+/// Reads the Groq API key from the process cache, hitting Windows Credential Manager
+/// only once per session instead of twice on every dictation.
+pub fn api_key() -> Result<String, String> {
+    if let Ok(guard) = CACHED_KEY.lock() {
+        if let Some(key) = guard.as_ref() {
+            return Ok(key.clone());
+        }
+    }
+    let key = entry()?
+        .get_password()
+        .map_err(|_| "Configura la clave de Groq en Transcripcion".to_owned())?;
+    if let Ok(mut guard) = CACHED_KEY.lock() {
+        *guard = Some(key.clone());
+    }
+    Ok(key)
+}
+pub fn save_key(key: &str) -> Result<(), String> {
+    entry()?
+        .set_password(key)
+        .map_err(|_| "El sistema no pudo guardar la credencial de forma segura".to_owned())?;
+    if let Ok(mut guard) = CACHED_KEY.lock() {
+        *guard = Some(key.to_owned());
+    }
+    Ok(())
+}
 pub fn corrections(text: &str, rules: &[Rule]) -> String {
     corrections_many(&[text], rules).pop().unwrap_or_default()
 }
-// Compile each dictionary rule once for the full transcript and its segments.
-// Recompiling the same regex for every phrase adds avoidable latency.
-pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
-    let mut outputs: Vec<String> = texts.iter().map(|text|(*text).to_owned()).collect();
+struct CompiledRule {
+    first_token: String,
+    target: String,
+    pattern: String,
+    regex: OnceLock<Option<regex::Regex>>,
+}
+
+fn rules_signature(rules: &[Rule]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for r in rules {
+        if !r.enabled {
+            continue;
+        }
+        let source = r.source.trim();
+        if source.is_empty() {
+            continue;
+        }
+        let target = r.target.trim();
+        hasher.update((source.len() as u64).to_le_bytes());
+        hasher.update(source.as_bytes());
+        hasher.update((target.len() as u64).to_le_bytes());
+        hasher.update(target.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn compiled_rules(rules: &[Rule]) -> Arc<Vec<CompiledRule>> {
+    static CACHE: OnceLock<Mutex<Vec<([u8; 32], Arc<Vec<CompiledRule>>)>>> = OnceLock::new();
+    let sig = rules_signature(rules);
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(key, _)| *key == sig) {
+            let entry = guard.remove(pos);
+            let hit = Arc::clone(&entry.1);
+            guard.push(entry);
+            return hit;
+        }
+    }
     // Stored rules keep what the user typed; a stray space must not stop a
     // match at the end of a sentence or swallow the space beside the word.
-    let mut active: Vec<_> = rules
+    let mut active: Vec<(&str, &str)> = rules
         .iter()
         .filter(|r| r.enabled && !r.source.trim().is_empty())
         .map(|r| (r.source.trim(), r.target.trim()))
         .collect();
     active.sort_by_key(|(source, _)| std::cmp::Reverse(source.chars().count()));
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut compiled = Vec::with_capacity(active.len());
     for (source, target) in active {
         // Whisper is inconsistent with accents and joins phrases with spaces,
         // hyphens or commas: match on folded text and accept any of those.
-        let tokens: Vec<String> = fold(source)
+        let folded_source = fold(source);
+        let raw_tokens: Vec<&str> = folded_source
             .split(|c: char| c.is_whitespace() || c == '-')
             .filter(|t| !t.is_empty())
-            .map(regex::escape)
             .collect();
-        if tokens.is_empty() { continue; }
-        let Ok(pattern) = regex::Regex::new(&tokens.join(r"(?:\s*[,\-]\s*|\s+)")) else { continue; };
-        for output in &mut outputs {
-            // Each folded char remembers the original byte range it came from.
-            let mut folded = String::new();
-            let mut spans: Vec<(usize, usize, usize)> = vec![];
-            for (start, c) in output.char_indices() {
-                let end = start + c.len_utf8();
-                for f in fold(&c.to_string()).chars() {
-                    spans.push((folded.len(), start, end));
-                    folded.push(f);
-                }
+        let Some(&first_token) = raw_tokens.first() else { continue; };
+        let escaped: Vec<String> = raw_tokens.iter().map(|t| regex::escape(t)).collect();
+        compiled.push(CompiledRule {
+            first_token: first_token.to_owned(),
+            target: target.to_owned(),
+            pattern: escaped.join(r"(?:\s*[,\-]\s*|\s+)"),
+            regex: OnceLock::new(),
+        });
+    }
+    let arc = Arc::new(compiled);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8 {
+            guard.remove(0);
+        }
+        guard.push((sig, Arc::clone(&arc)));
+    }
+    arc
+}
+
+// Compile each dictionary rule lazily once and cache across dictations.
+pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
+    let active = compiled_rules(rules);
+    if active.is_empty() {
+        return texts.iter().map(|t| (*t).to_owned()).collect();
+    }
+    let build_folded = |text: &str| {
+        let mut folded = String::with_capacity(text.len());
+        let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(text.len());
+        for (start, c) in text.char_indices() {
+            let end = start + c.len_utf8();
+            for f in c.to_lowercase().map(fold_char) {
+                spans.push((folded.len(), start, end));
+                folded.push(f);
+            }
+        }
+        (folded, spans)
+    };
+    let mut entries: Vec<(String, String, Vec<(usize, usize, usize)>)> = texts
+        .iter()
+        .map(|text| {
+            let owned = (*text).to_owned();
+            let (folded, spans) = build_folded(&owned);
+            (owned, folded, spans)
+        })
+        .collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    for rule in active.iter() {
+        // Prefilter before compiling the regex: most rules never appear in a short take.
+        if !entries.iter().any(|(_, folded, _)| folded.contains(&rule.first_token)) {
+            continue;
+        }
+        let Some(pattern) = rule
+            .regex
+            .get_or_init(|| regex::Regex::new(&rule.pattern).ok())
+            .as_ref()
+        else {
+            continue;
+        };
+        for (output, folded, spans) in &mut entries {
+            if !folded.contains(&rule.first_token) {
+                continue;
             }
             let mut next = String::new();
             let mut previous = 0;
-            for m in pattern.find_iter(&folded) {
+            for m in pattern.find_iter(folded) {
                 let Ok(first) = spans.binary_search_by_key(&m.start(), |s| s.0) else { continue; };
                 let last = match spans.binary_search_by_key(&m.end(), |s| s.0) { Ok(i) | Err(i) => i - 1 };
                 let (from, to) = (spans[first].1, spans[last].2);
@@ -65,14 +199,19 @@ pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
                     continue;
                 }
                 next.push_str(&output[previous..from]);
-                next.push_str(target);
+                next.push_str(&rule.target);
                 previous = to;
             }
-            next.push_str(&output[previous..]);
-            *output = next;
+            if previous > 0 {
+                next.push_str(&output[previous..]);
+                *output = next;
+                let (new_folded, new_spans) = build_folded(output);
+                *folded = new_folded;
+                *spans = new_spans;
+            }
         }
     }
-    outputs
+    entries.into_iter().map(|(output, _, _)| output).collect()
 }
 pub fn validate_rules(rules: &[Rule]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
@@ -127,6 +266,29 @@ pub async fn transcribe_raw(
 ) -> Result<String, String> {
     transcribe_inner(path, settings, rules, false).await
 }
+pub async fn transcribe_raw_wav_bytes(
+    bytes: Vec<u8>,
+    settings: &Settings,
+    rules: &[Rule],
+) -> Result<String, String> {
+    if settings.transcription_engine == "local" {
+        let local = settings.clone();
+        let text = tauri::async_runtime::spawn_blocking(move || {
+            crate::local_asr::transcribe_bytes(&bytes, &local)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        crate::trace::mark("modelo local");
+        return Ok(text);
+    }
+    let prepared = prepare_upload_bytes(bytes, "wav".into()).await?;
+    let json = request_prepared(prepared, settings, rules, None).await?;
+    let text = json
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or("Groq no devolvio texto")?;
+    Ok(text.to_owned())
+}
 async fn transcribe_inner(
     path: &Path,
     settings: &Settings,
@@ -138,6 +300,7 @@ async fn transcribe_inner(
         let text = tauri::async_runtime::spawn_blocking(move || crate::local_asr::transcribe(&path, &local))
             .await
             .map_err(|e| e.to_string())??;
+        crate::trace::mark("modelo local");
         return Ok(if apply { corrections(&text, rules) } else { text });
     }
     let json = request(path, settings, rules, false).await?;
@@ -224,75 +387,136 @@ async fn prepare_upload(path: &Path) -> Result<PreparedUpload, String> {
             "Selecciona un archivo de audio de hasta 24 MB. El original no se modifica.".into(),
         );
     }
-    let mut bytes = tokio::fs::read(path)
+    let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| "No se pudo leer el audio")?;
-    if ext == "wav" && digital_silence(&bytes) {
+    prepare_upload_bytes(bytes, ext).await
+}
+async fn prepare_upload_bytes(bytes: Vec<u8>, ext: String) -> Result<PreparedUpload, String> {
+    let (bytes, stationary_background, silent, speech) = if ext == "wav" {
+        tauri::async_runtime::spawn_blocking(move || analyze_and_prepare_wav(bytes))
+            .await
+            .map_err(|_| "No se pudo preparar el envío. El audio original sigue guardado.".to_owned())?
+    } else {
+        // Imported mp3/m4a/... cannot be measured here; treat them as speech.
+        (bytes, false, false, true)
+    };
+    if silent {
         return Ok(PreparedUpload { bytes: Vec::new(), extension: ext, background: false, silent: true, speech: false });
     }
-    // Silero hears no voice (a bump, a click, room noise): send nothing, so Whisper
-    // has no chance to invent "Gracias". Without the detector the checks below apply.
-    if ext == "wav" {
-        let probe = bytes.clone();
-        let verdict = tauri::async_runtime::spawn_blocking(move || crate::local_asr::contains_speech(&probe)).await.ok().flatten();
-        if verdict == Some(false) {
-            return Ok(PreparedUpload { bytes: Vec::new(), extension: ext, background: false, silent: true, speech: false });
-        }
+    crate::trace::mark("voz detectada");
+    let (bytes, ext) = crate::lossless_upload::prepare(bytes, ext).await;
+    crate::trace::mark("comprimido");
+    if bytes.is_empty() {
+        return Err("No se pudo preparar el envío. El audio original sigue guardado.".into());
     }
+    Ok(PreparedUpload { bytes, extension: ext, background: stationary_background, silent: false, speech })
+}
+
+fn encode_f32_to_pcm16_wav_16k(pcm: &[f32]) -> Vec<u8> {
+    let mut pcm_le = Vec::with_capacity(pcm.len() * 2);
+    for &sample in pcm {
+        let q = (sample * 32768.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        pcm_le.extend_from_slice(&q.to_le_bytes());
+    }
+    crate::audio::encode_pcm16_mono_wav(16_000, &pcm_le)
+}
+
+fn analyze_and_prepare_wav(mut bytes: Vec<u8>) -> (Vec<u8>, bool, bool, bool) {
     // Keep every nonzero sample and its original time coordinate. Long digital
     // silence at the end can make Whisper invent a closing phrase. This only
     // shortens the upload copy; it never filters recognized words or the source.
-    if ext == "wav" { crate::upload_tail::trim(&mut bytes); }
-    // Quiet microphone noise is not digital zero. Only reject the known closing
-    // hallucination when the PCM is stationary background; quiet or brief speech
-    // keeps its modulation and is never rejected by volume alone. The retained
-    // 200 ms zero tail also preserves the non-stationary classification after trim.
-    let stationary_background = ext == "wav" && stationary_background(&bytes);
-    // Imported mp3/m4a/... cannot be measured here; treat them as speech.
-    let speech = ext != "wav" || has_speech(&bytes);
-    let (bytes,ext)=crate::lossless_upload::prepare(bytes,ext).await;
-    if bytes.is_empty() {return Err("No se pudo preparar el envío. El audio original sigue guardado.".into());}
-    Ok(PreparedUpload { bytes, extension: ext, background: stationary_background, silent: false, speech })
+    crate::upload_tail::trim(&mut bytes);
+    if let Some((sample_rate, pcm_le)) = crate::local_asr::pcm16_mono_slice(&bytes) {
+        let stats = analyze_pcm16_mono(pcm_le, sample_rate);
+        if stats.digital_silence {
+            return (Vec::new(), false, true, false);
+        }
+        #[cfg(test)]
+        let bypass_downsample = crate::lossless_upload::BENCHMARK_BYPASS.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let bypass_downsample = false;
+        let downsample = !bypass_downsample && sample_rate > 16_000;
+        let need_vad = crate::local_asr::speech_detector_ready();
+        if need_vad || downsample {
+            let pcm_16k = crate::local_asr::resample_le_i16_mono_to_16k(pcm_le, sample_rate);
+            // Silero hears no voice (a bump, a click, room noise): send nothing, so Whisper
+            // has no chance to invent "Gracias". Without the detector the checks below apply.
+            if need_vad && crate::local_asr::speech_in_pcm(&pcm_16k) == Some(false) {
+                return (Vec::new(), false, true, false);
+            }
+            // Groq Whisper resamples internally to 16 kHz mono; downsampling > 16 kHz audio
+            // here gives ~3x faster FLAC encoding and ~3x smaller uploads while preserving timestamps.
+            if downsample && !pcm_16k.is_empty() {
+                bytes = encode_f32_to_pcm16_wav_16k(&pcm_16k);
+            }
+        }
+        return (bytes, stats.stationary_background, false, stats.has_speech);
+    }
+    // Non-PCM16 or multi-channel WAV fallback (no 24 MB clone needed).
+    if digital_silence(&bytes) {
+        return (Vec::new(), false, true, false);
+    }
+    if crate::local_asr::contains_speech(&bytes) == Some(false) {
+        return (Vec::new(), false, true, false);
+    }
+    let background = stationary_background(&bytes);
+    let speech = has_speech(&bytes);
+    (bytes, background, false, speech)
 }
 
 async fn request_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
     send_prepared(prepared, settings, rules, granularity,
-        "https://api.groq.com/openai/v1/audio/transcriptions", || entry()?
-        .get_password()
-        .map_err(|_| "Configura la clave de Groq en Transcripcion".into())).await
+        "https://api.groq.com/openai/v1/audio/transcriptions", api_key).await
 }
 
 async fn send_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>, url: &str,
     read_key: impl FnOnce() -> Result<String, String>) -> Result<serde_json::Value, String> {
     if prepared.silent { return Ok(serde_json::json!({"text":"","words":[],"segments":[]})); }
     let key = read_key()?;
-    let file = multipart::Part::bytes(prepared.bytes).file_name(format!("audio.{}", prepared.extension));
-    let mut form = multipart::Form::new()
-        .part("file", file)
-        .text("model", settings.model.clone())
-        // verbose_json always: its per-segment no_speech_prob is what lets us
-        // discard words Whisper invents over background noise.
-        .text("response_format", "verbose_json")
-        .text("temperature", "0");
-    if let Some(value) = granularity {
-        form = form.text("timestamp_granularities[]", value.to_owned());
-        if value != "segment" {
-            form = form.text("timestamp_granularities[]", "segment");
+    let build_form = |bytes: Vec<u8>| {
+        let file = multipart::Part::bytes(bytes).file_name(format!("audio.{}", prepared.extension));
+        let mut form = multipart::Form::new()
+            .part("file", file)
+            .text("model", settings.model.clone())
+            // verbose_json always: its per-segment no_speech_prob is what lets us
+            // discard words Whisper invents over background noise.
+            .text("response_format", "verbose_json")
+            .text("temperature", "0");
+        if let Some(value) = granularity {
+            form = form.text("timestamp_granularities[]", value.to_owned());
+            if value != "segment" {
+                form = form.text("timestamp_granularities[]", "segment");
+            }
         }
-    }
-    if !rules.is_empty() {
-        form = form.text("prompt", prompt(rules));
-    }
-    if settings.language != "auto" {
-        form = form.text("language", settings.language.clone());
-    }
-    let response = client()?
+        if !rules.is_empty() {
+            form = form.text("prompt", prompt(rules));
+        }
+        if settings.language != "auto" {
+            form = form.text("language", settings.language.clone());
+        }
+        form
+    };
+    let http = client()?;
+    let response = match http
         .post(url)
-        .bearer_auth(key)
-        .multipart(form)
+        .bearer_auth(&key)
+        .multipart(build_form(prepared.bytes.clone()))
         .send()
         .await
-        .map_err(|_| "No se pudo conectar con Groq. El audio original sigue disponible.")?;
+    {
+        Ok(response) => response,
+        // Retry once immediately on non-timeout transport errors (e.g. a stale pooled socket).
+        Err(err) if !err.is_timeout() => http
+            .post(url)
+            .bearer_auth(&key)
+            .multipart(build_form(prepared.bytes))
+            .send()
+            .await
+            .map_err(|_| "No se pudo conectar con Groq. El audio original sigue disponible.")?,
+        Err(_) => return Err("No se pudo conectar con Groq. El audio original sigue disponible.".into()),
+    };
+    crate::trace::mark("groq respondio");
     if !response.status().is_success() {
         return Err(http_error(response.status().as_u16()));
     }
@@ -300,24 +524,30 @@ async fn send_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[R
         .json()
         .await
         .map_err(|_| "Groq devolvio una respuesta no valida")?;
+    crate::trace::mark("respuesta leida");
     suppress_background_closing(&mut json, prepared.background);
     drop_silent_segments(&mut json);
     drop_phantom_text(&mut json, prepared.speech);
     Ok(json)
 }
 
+#[inline]
+fn fold_char(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        other => other,
+    }
+}
+
 pub(crate) fn fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            other => other,
-        })
+        .map(fold_char)
         .collect()
 }
 pub(crate) fn letters(text: &str) -> String {
@@ -343,24 +573,143 @@ fn silent_segment(segment: &serde_json::Value) -> bool {
         || (no_speech > 0.4 && known_hallucination(&text))
         || (no_speech > 0.8 && text.chars().count() <= 2)
 }
+struct PcmAnalysis {
+    digital_silence: bool,
+    stationary_background: bool,
+    has_speech: bool,
+}
+
+// Single streaming pass over 16-bit mono PCM computing digital silence,
+// 20 ms stationary-background modulation, and 30 ms voice-energy frames
+// with zero Vec<f64> sample allocation.
+fn analyze_pcm16_mono(pcm_le: &[u8], sample_rate: u32) -> PcmAnalysis {
+    let total_samples = pcm_le.len() / 2;
+    if total_samples == 0 {
+        return PcmAnalysis {
+            digital_silence: false,
+            stationary_background: false,
+            has_speech: false,
+        };
+    }
+    let mut all_zero = true;
+
+    let mut bg_possible = sample_rate >= 8000;
+    let bg_size = (sample_rate / 50).max(1) as usize;
+    let (mut bg_count, mut bg_sum, mut bg_sq, mut bg_windows) = (0usize, 0i64, 0i128, 0usize);
+    let (mut bg_low, mut bg_high) = (f64::INFINITY, 0.0f64);
+    let mut bg_boundary_zero = false;
+
+    let sp_size = ((u64::from(sample_rate) * 3) / 100).max(1) as usize;
+    let (mut sp_count, mut sp_sum, mut sp_sq) = (0usize, 0i64, 0i128);
+    let mut levels = Vec::with_capacity(total_samples / sp_size);
+    const INV_SCALE_SQ: f64 = 1.0 / (32768.0 * 32768.0);
+
+    for pair in pcm_le.chunks_exact(2) {
+        let s = i16::from_le_bytes([pair[0], pair[1]]);
+        if s != 0 {
+            all_zero = false;
+        }
+        let s64 = i64::from(s);
+        let sq = i128::from(s64 * s64);
+
+        if bg_possible {
+            bg_sum += s64;
+            bg_sq += sq;
+            bg_count += 1;
+            if bg_count == bg_size {
+                // Ignore exact digital padding only at the boundaries. An internal
+                // silent window is modulation, so it must still preserve speech.
+                if bg_sq == 0 {
+                    bg_boundary_zero |= bg_windows > 0;
+                } else if bg_boundary_zero {
+                    bg_possible = false;
+                } else {
+                    let n = bg_count as f64;
+                    let var_num = (bg_count as i128) * bg_sq - i128::from(bg_sum) * i128::from(bg_sum);
+                    let power = (var_num.max(0) as f64) / (n * n);
+                    bg_low = bg_low.min(power);
+                    bg_high = bg_high.max(power);
+                    bg_windows += 1;
+                }
+                (bg_count, bg_sum, bg_sq) = (0, 0, 0);
+            }
+        }
+
+        sp_sum += s64;
+        sp_sq += sq;
+        sp_count += 1;
+        if sp_count == sp_size {
+            let n = sp_count as f64;
+            let var_num = (sp_count as i128) * sp_sq - i128::from(sp_sum) * i128::from(sp_sum);
+            let rms = ((var_num.max(0) as f64) / (n * n) * INV_SCALE_SQ).sqrt();
+            levels.push(rms);
+            (sp_count, sp_sum, sp_sq) = (0, 0, 0);
+        }
+    }
+
+    let stationary_background = if bg_possible {
+        let tail_ok = if bg_count > 0 {
+            let n = bg_count as f64;
+            let var_num = (bg_count as i128) * bg_sq - i128::from(bg_sum) * i128::from(bg_sum);
+            let tail_power = (var_num.max(0) as f64) / (n * n);
+            !((bg_boundary_zero && bg_sq > 0) || tail_power > bg_high * 1.8)
+        } else {
+            true
+        };
+        tail_ok && bg_windows >= 5 && bg_high > 0.0 && bg_low > 0.0 && bg_high / bg_low < 1.8
+    } else {
+        false
+    };
+
+    let has_speech = if levels.is_empty() {
+        false
+    } else {
+        let nth = levels.len() / 5;
+        let (_, floor_val, _) = levels.select_nth_unstable_by(nth, f64::total_cmp);
+        let floor = floor_val.max(0.002);
+        let gate = 0.02f64.max(floor * 3.0);
+        levels.iter().filter(|&&level| level > gate).count() >= 10
+    };
+
+    PcmAnalysis {
+        digital_silence: all_zero,
+        stationary_background,
+        has_speech,
+    }
+}
+
 // Voice evidence: at least ~0.3 s of 30 ms frames that are loud enough for
 // speech and stand clearly above the recording's own noise floor. A fan, hum or
 // open microphone never produces that, however Whisper labels its output.
 fn has_speech(bytes: &[u8]) -> bool {
+    if let Some((rate, pcm_le)) = crate::local_asr::pcm16_mono_slice(bytes) {
+        return analyze_pcm16_mono(pcm_le, rate).has_speech;
+    }
     let Ok(mut wav) = hound::WavReader::new(std::io::Cursor::new(bytes)) else { return true };
     let spec = wav.spec();
     if spec.channels != 1 || spec.bits_per_sample != 16 || spec.sample_format != hound::SampleFormat::Int { return true; }
-    let size = (spec.sample_rate as usize * 3 / 100).max(1);
-    let samples: Vec<f64> = wav.samples::<i16>().filter_map(Result::ok).map(|s| f64::from(s) / 32768.).collect();
-    let mut levels: Vec<f64> = samples.chunks(size).filter(|c| c.len() == size).map(|c| {
-        let mean = c.iter().sum::<f64>() / c.len() as f64;
-        (c.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / c.len() as f64).sqrt()
-    }).collect();
+    let size = ((u64::from(spec.sample_rate) * 3) / 100).max(1) as usize;
+    let (mut count, mut sum, mut sq) = (0usize, 0i64, 0i128);
+    let mut levels: Vec<f64> = Vec::new();
+    const INV_SCALE_SQ: f64 = 1.0 / (32768.0 * 32768.0);
+    for s in wav.samples::<i16>().filter_map(Result::ok) {
+        let s64 = i64::from(s);
+        sum += s64;
+        sq += i128::from(s64 * s64);
+        count += 1;
+        if count == size {
+            let n = count as f64;
+            let var_num = (count as i128) * sq - i128::from(sum) * i128::from(sum);
+            levels.push(((var_num.max(0) as f64) / (n * n) * INV_SCALE_SQ).sqrt());
+            (count, sum, sq) = (0, 0, 0);
+        }
+    }
     if levels.is_empty() { return false; }
-    let loud = levels.clone();
-    levels.sort_by(f64::total_cmp);
-    let floor = levels[levels.len() / 5].max(0.002);
-    loud.iter().filter(|level| **level > 0.02 && **level > floor * 3.).count() >= 10
+    let nth = levels.len() / 5;
+    let (_, floor_val, _) = levels.select_nth_unstable_by(nth, f64::total_cmp);
+    let floor = floor_val.max(0.002);
+    let gate = 0.02f64.max(floor * 3.0);
+    levels.iter().filter(|&&level| level > gate).count() >= 10
 }
 fn repeated_letters(normalized: &str) -> bool {
     let mut chars = normalized.chars();
@@ -439,6 +788,9 @@ fn suppress_background_closing(json: &mut serde_json::Value, background: bool) {
 }
 
 fn stationary_background(bytes: &[u8]) -> bool {
+    if let Some((rate, pcm_le)) = crate::local_asr::pcm16_mono_slice(bytes) {
+        return analyze_pcm16_mono(pcm_le, rate).stationary_background;
+    }
     let Ok(mut wav)=hound::WavReader::new(std::io::Cursor::new(bytes)) else{return false};
     let spec=wav.spec();
     if spec.channels!=1 || spec.bits_per_sample!=16 || spec.sample_format!=hound::SampleFormat::Int || spec.sample_rate<8000 {return false;}
@@ -471,6 +823,9 @@ fn stationary_background(bytes: &[u8]) -> bool {
 
 // Exact digital zero only: do not classify quiet speech or noise as silence.
 fn digital_silence(bytes:&[u8])->bool {
+    if let Some((_, pcm_le)) = crate::local_asr::pcm16_mono_slice(bytes) {
+        return pcm_le.len() >= 2 && pcm_le.iter().all(|&b| b == 0);
+    }
     let Ok(mut reader)=hound::WavReader::new(std::io::Cursor::new(bytes)) else{return false;};
     if reader.duration()==0{return false;}
     match reader.spec().sample_format {

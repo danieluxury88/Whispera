@@ -85,6 +85,18 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+// Atomic temp-file write + rename without a blocking sync_all() disk barrier on
+// the hot dictation return path; the transcript is durably persisted asynchronously.
+fn atomic_json_fast(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 fn window(index: u64, samples: u64, rate: u32, finalizing: bool) -> Option<Window> {
     if rate == 0 {
         return None;
@@ -356,31 +368,25 @@ fn validate_join(left: &Cached, right: &Cached, rate: u32) -> Result<(), String>
 
 async fn original(dir: &Path, p: &Plan) -> Result<String, String> {
     let root = dir.to_path_buf();
-    let files = tauri::async_runtime::spawn_blocking(move || audio::materialize(&root, 16_000_000))
-        .await
-        .map_err(|e| e.to_string())??;
+    let trim = p.settings.trim_silence;
+    let parts = tauri::async_runtime::spawn_blocking(move || {
+        audio::materialize_memory(&root, 16_000_000, trim)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::trace::mark("audio en memoria");
     let mut texts = vec![];
-    for (index, file) in files.into_iter().enumerate() {
+    for (index, part) in parts.into_iter().enumerate() {
         let cache = dir.join(format!("full-{index:04}.json"));
         let text: String = if cache.exists() {
             serde_json::from_slice(&fs::read(&cache).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?
         } else {
-            let trim = p.settings.trim_silence;
-            let prepared = tauri::async_runtime::spawn_blocking(move || {
-                if trim {
-                    audio::trimmed_copy(&file)
-                } else {
-                    Ok(Some(file))
-                }
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            let text = match prepared {
-                Some(prepared) => groq::transcribe_raw(&prepared, &p.settings, &p.rules).await?,
+            let text = match part {
+                Some(wav) => groq::transcribe_raw_wav_bytes(wav, &p.settings, &p.rules).await?,
                 None => String::new(),
             };
-            atomic_json(&cache, &text)?;
+            atomic_json_fast(&cache, &text)?;
             text
         };
         texts.push(text);

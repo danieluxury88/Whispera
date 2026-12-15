@@ -11,7 +11,7 @@ mod platform {
     use std::{
         collections::{HashMap, VecDeque},
         sync::{mpsc, OnceLock},
-        time::Duration,
+        time::{Duration, Instant},
     };
     use windows::Win32::{
         Foundation::HWND,
@@ -21,11 +21,13 @@ mod platform {
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-                UIA_EditControlTypeId, UIA_TextPatternId,
+                IUIAutomationValuePattern, UIA_TextPatternId,
+                UIA_DocumentControlTypeId as UIA_DOCUMENT_CONTROL_TYPE_ID,
+                UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID, UIA_ValuePatternId,
             },
             WindowsAndMessaging::{
-                GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindow,
-                GUITHREADINFO,
+                GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+                GetWindowThreadProcessId, IsChild, IsWindow, GA_ROOTOWNER, GUITHREADINFO,
             },
         },
     };
@@ -35,9 +37,12 @@ mod platform {
         pub focus: isize,
         pub token: u64,
     }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FieldMatch { Same, Different, Unknown }
+
     enum Request {
         Capture(isize, u32, mpsc::Sender<Option<Tracked>>),
-        Focus(u64, bool, mpsc::Sender<bool>),
+        Focus(u64, bool, Instant, mpsc::Sender<FieldMatch>),
         Selection(mpsc::Sender<Option<String>>),
     }
     struct Field {
@@ -67,21 +72,44 @@ mod platform {
                     let mut pending = HashMap::<u64, Field>::new();
                     let mut tokens = VecDeque::new();
                     let mut next_token = 0u64;
+                    let mut last_seen: Option<(isize, isize)> = None;
+                    let mut idle_ticks = 0u32;
                     loop {
-                        let request = match receiver.recv_timeout(Duration::from_millis(250)) {
+                        let poll = if idle_ticks >= 4 {
+                            Duration::from_millis(1000)
+                        } else {
+                            Duration::from_millis(250)
+                        };
+                        let request = match receiver.recv_timeout(poll) {
                             Ok(request) => Some(request),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         };
+                        if request.is_some() {
+                            idle_ticks = 0;
+                        }
                         // Focus checks must not wait behind another scan of the foreground field.
                         if !matches!(&request, Some(Request::Focus(..)) | Some(Request::Selection(..))) {
-                            remember(&automation, &mut recent, &mut order);
+                            let force = if let Some(Request::Capture(hwnd, ..)) = &request {
+                                // A capture must only return the result of the current UIA query.
+                                recent.remove(hwnd);
+                                order.retain(|old| old != hwnd);
+                                true
+                            } else {
+                                false
+                            };
+                            if remember(&automation, &mut recent, &mut order, &mut last_seen, force)
+                            {
+                                idle_ticks = 0;
+                            } else {
+                                idle_ticks = idle_ticks.saturating_add(1);
+                            }
                         }
                         match request {
                             Some(Request::Capture(hwnd, pid, reply)) => {
                                 let tracked = recent
                                     .get(&hwnd)
-                                    .filter(|field| field.pid == pid)
+                                    .filter(|field| field.pid == pid && GetForegroundWindow() == HWND(hwnd as _))
                                     .map(|field| {
                                         next_token = next_token.wrapping_add(1);
                                         pending.insert(
@@ -106,33 +134,38 @@ mod platform {
                                     });
                                 let _ = reply.send(tracked);
                             }
-                            Some(Request::Focus(token, restore, reply)) => {
-                                let ready = pending.get(&token).is_some_and(|field| {
+                            Some(Request::Focus(token, restore, deadline, reply)) => {
+                                let ready = pending.get(&token).map_or(FieldMatch::Unknown, |field| {
                                     let hwnd = HWND(field.hwnd as _);
                                     let mut pid = 0;
                                     GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                                    let mut focus_pid = 0;
+                                    GetWindowThreadProcessId(
+                                        HWND(field.focus as _),
+                                        Some(&mut focus_pid),
+                                    );
                                     if pid != field.pid
                                         || !IsWindow(Some(hwnd)).as_bool()
                                         || GetForegroundWindow() != hwnd
                                         || (restore
-                                            && !belongs_to_window(
+                                            && !belongs_to_window_with_focus_pid(
                                                 &automation,
                                                 &field.element,
                                                 hwnd,
+                                                focus_pid,
                                             ))
                                     {
-                                        return false;
+                                        return FieldMatch::Unknown;
                                     }
-                                    if restore && field.element.SetFocus().is_err() {
-                                        return false;
+                                    if restore {
+                                        if Instant::now() >= deadline
+                                            || GetForegroundWindow() != hwnd
+                                            || field.element.SetFocus().is_err()
+                                        {
+                                        return FieldMatch::Unknown;
+                                        }
                                     }
-                                    automation
-                                        .GetFocusedElement()
-                                        .and_then(|current| {
-                                            automation.CompareElements(&current, &field.element)
-                                        })
-                                        .map(|equal| equal.as_bool())
-                                        .unwrap_or(false)
+                                    field_match(&automation, &field.element)
                                 });
                                 let _ = reply.send(ready);
                             }
@@ -148,22 +181,116 @@ mod platform {
         });
     }
 
+    unsafe fn field_match(automation: &IUIAutomation, original: &IUIAutomationElement) -> FieldMatch {
+        let Ok(current) = automation.GetFocusedElement() else { return FieldMatch::Unknown; };
+        if automation.CompareElements(&current, original).is_ok_and(|same| same.as_bool()) {
+            return FieldMatch::Same;
+        }
+        // A provider can recreate the same control. Treat incompatible live identities or
+        // two distinct on-screen controls as evidence, not an object comparison by itself.
+        let (old_id, new_id) = (original.CurrentAutomationId(), current.CurrentAutomationId());
+        if let (Ok(old), Ok(new)) = (old_id, new_id) {
+            if !old.is_empty() && !new.is_empty() && old != new { return FieldMatch::Different; }
+        }
+        if let (Ok(old), Ok(new)) = (original.CurrentNativeWindowHandle(), current.CurrentNativeWindowHandle()) {
+            if !old.0.is_null() && !new.0.is_null() && old != new { return FieldMatch::Different; }
+        }
+        if let (Ok(old), Ok(new)) = (original.CurrentBoundingRectangle(), current.CurrentBoundingRectangle()) {
+            let disjoint = old.right <= new.left || new.right <= old.left || old.bottom <= new.top || new.bottom <= old.top;
+            if old.right > old.left && old.bottom > old.top && new.right > new.left && new.bottom > new.top
+                && disjoint && original.CurrentIsOffscreen().is_ok_and(|offscreen| !offscreen.as_bool())
+            { return FieldMatch::Different; }
+        }
+        FieldMatch::Unknown
+    }
+
+    unsafe fn hwnd_belongs_to(hwnd: HWND, focus: HWND, hwnd_pid: u32) -> bool {
+        if !IsWindow(Some(focus)).as_bool() {
+            return false;
+        }
+        if focus == hwnd || IsChild(hwnd, focus).as_bool() {
+            return true;
+        }
+        let mut focus_pid = 0;
+        GetWindowThreadProcessId(focus, Some(&mut focus_pid));
+        hwnd_pid != 0 && focus_pid == hwnd_pid && GetAncestor(focus, GA_ROOTOWNER) == hwnd
+    }
+
+    unsafe fn is_application_frame_window(hwnd: HWND) -> bool {
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf);
+        len > 0
+            && buf[..len as usize]
+                .iter()
+                .copied()
+                .eq("ApplicationFrameWindow".encode_utf16())
+    }
+
     unsafe fn remember(
         automation: &IUIAutomation,
         recent: &mut HashMap<isize, Field>,
         order: &mut VecDeque<isize>,
-    ) {
+        last_seen: &mut Option<(isize, isize)>,
+        force: bool,
+    ) -> bool {
         let hwnd = GetForegroundWindow();
         let mut pid = 0;
         let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if thread == 0 || pid == std::process::id() {
-            return;
+            let own = (hwnd.0 as isize, 0);
+            if *last_seen != Some(own) {
+                *last_seen = Some(own);
+            }
+            return false;
         }
-        let Ok(element) = automation.GetFocusedElement() else {
-            return;
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
         };
+        if GetGUIThreadInfo(thread, &mut info).is_err() || GetForegroundWindow() != hwnd {
+            return false;
+        }
+        // UWP / WinUI3 / Store frames can host input in another thread or XAML island
+        // and report hwndFocus == NULL; fall back to the top-level window handle.
+        if info.hwndFocus.0.is_null() {
+            info.hwndFocus = hwnd;
+        }
+        if !hwnd_belongs_to(hwnd, info.hwndFocus, pid) {
+            return false;
+        }
+        // Skip cross-process UIA calls on idle ticks while the foreground window
+        // and its focused HWND have not changed; Capture still forces a fresh read
+        // for apps like browsers where multiple inputs share one HWND.
+        let key = hwnd.0 as isize;
+        let current = (key, info.hwndFocus.0 as isize);
+        if !force && *last_seen == Some(current) {
+            return false;
+        }
+        *last_seen = Some(current);
+        let Ok(element) = automation.GetFocusedElement() else {
+            if GetForegroundWindow() == hwnd {
+                recent.remove(&key);
+                order.retain(|&old| old != key);
+            }
+            return true;
+        };
+        let mut focus_pid = 0;
+        GetWindowThreadProcessId(info.hwndFocus, Some(&mut focus_pid));
         // Do not remember generic document/body controls or buttons as text fields.
-        if element.CurrentControlType().ok() != Some(UIA_EditControlTypeId)
+        // Also clear any previous field remembered for this window so a stale URL
+        // bar or tab input is never reused after focus moves elsewhere.
+        let editable = match element.CurrentControlType().ok() {
+            Some(UIA_EDIT_CONTROL_TYPE_ID) => element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|pattern| pattern.CurrentIsReadOnly())
+                .map_or(true, |read_only| !read_only.as_bool()),
+            Some(UIA_DOCUMENT_CONTROL_TYPE_ID) => element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|pattern| pattern.CurrentIsReadOnly())
+                .is_ok_and(|read_only| !read_only.as_bool()),
+            _ => false,
+        };
+        if !editable
             || !element
                 .CurrentIsEnabled()
                 .map(|v| v.as_bool())
@@ -172,22 +299,17 @@ mod platform {
                 .CurrentIsKeyboardFocusable()
                 .map(|v| v.as_bool())
                 .unwrap_or(false)
-            || !belongs_to_window(automation, &element, hwnd)
+            || !belongs_to_window_with_focus_pid(automation, &element, hwnd, focus_pid)
         {
-            return;
+            if GetForegroundWindow() == hwnd {
+                recent.remove(&key);
+                order.retain(|&old| old != key);
+            }
+            return true;
         }
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if GetGUIThreadInfo(thread, &mut info).is_err()
-            || GetForegroundWindow() != hwnd
-            || !IsWindow(Some(info.hwndFocus)).as_bool()
-            || (info.hwndFocus != hwnd && !IsChild(hwnd, info.hwndFocus).as_bool())
-        {
-            return;
+        if GetForegroundWindow() != hwnd {
+            return true;
         }
-        let key = hwnd.0 as isize;
         recent.insert(
             key,
             Field {
@@ -204,21 +326,43 @@ mod platform {
                 recent.remove(&old);
             }
         }
+        true
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     unsafe fn belongs_to_window(
         automation: &IUIAutomation,
         element: &IUIAutomationElement,
         hwnd: HWND,
     ) -> bool {
+        belongs_to_window_with_focus_pid(automation, element, hwnd, 0)
+    }
+
+    unsafe fn belongs_to_window_with_focus_pid(
+        automation: &IUIAutomation,
+        element: &IUIAutomationElement,
+        hwnd: HWND,
+        focus_pid: u32,
+    ) -> bool {
+        let mut hwnd_pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut hwnd_pid));
+        let allow_cross_pid = is_application_frame_window(hwnd);
         let Ok(walker) = automation.ControlViewWalker() else {
             return false;
         };
         let mut node = element.clone();
-        for _ in 0..32 {
+        for _ in 0..128 {
             if let Ok(native) = node.CurrentNativeWindowHandle() {
                 if !native.0.is_null() {
-                    return native == hwnd || IsChild(hwnd, native).as_bool();
+                    return hwnd_belongs_to(hwnd, native, hwnd_pid);
+                }
+            }
+            if !allow_cross_pid && hwnd_pid != 0 {
+                if let Ok(node_pid) = node.CurrentProcessId() {
+                    let npid = node_pid as u32;
+                    if npid != 0 && npid != hwnd_pid && (focus_pid == 0 || npid != focus_pid) {
+                        return false;
+                    }
                 }
             }
             let Ok(parent) = walker.GetParentElement(&node) else {
@@ -269,15 +413,18 @@ mod platform {
             .ok()
             .flatten()
     }
-    pub fn focus(token: u64, restore: bool) -> bool {
+    pub fn check_focus(token: u64, restore: bool) -> FieldMatch {
         let (reply, response) = mpsc::channel();
-        TRACKER.get().is_some_and(|tracker| {
-            tracker
-                .try_send(Request::Focus(token, restore, reply))
-                .is_ok()
-        }) && response
-            .recv_timeout(Duration::from_millis(400))
-            .unwrap_or(false)
+        let deadline = Instant::now() + Duration::from_millis(400);
+        if TRACKER.get().is_some_and(|tracker| tracker.try_send(Request::Focus(token, restore, deadline, reply)).is_ok()) {
+            response.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or(FieldMatch::Unknown)
+        } else {
+            FieldMatch::Unknown
+        }
+    }
+
+    pub fn focus(token: u64, restore: bool) -> bool {
+        check_focus(token, restore) == FieldMatch::Same
     }
     pub fn selected_text() -> Option<String> {
         start();
@@ -333,7 +480,7 @@ mod platform {
                 .unwrap();
                 let field = automation.ElementFromHandle(edit).unwrap();
                 let host = automation.ElementFromHandle(parent).unwrap();
-                assert_eq!(field.CurrentControlType().unwrap(), UIA_EditControlTypeId);
+                assert_eq!(field.CurrentControlType().unwrap(), UIA_EDIT_CONTROL_TYPE_ID);
                 assert!(!automation.CompareElements(&host, &field).unwrap().as_bool());
                 assert!(automation
                     .CompareElements(&field, &field.clone())

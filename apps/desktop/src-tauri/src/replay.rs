@@ -83,6 +83,7 @@ fn configure(app:&tauri::AppHandle,value:Preferences)->Result<(),String>{
     Ok(())
 }
 pub fn initialize(app:&tauri::AppHandle){
+    remember_encoder_cache(app);
     let value=preferences(app);
     if !value.hotkey.is_empty(){if let Err(error)=crate::shortcuts::register(app,&value.hotkey){change(app,|s|s.error=error);return;}}
     if value.enabled{let app=app.clone();std::thread::spawn(move||{let state=app.state::<Replay>();let _gate=state.gate.lock();let value=preferences(&app);if let Err(error)=start_enabled(value,|value|start(&app,value)){change(&app,|s|{s.phase="error".into();s.error=error;});}});}
@@ -133,15 +134,96 @@ pub(crate) fn command(binary:&Path)->Command{
     command
 }
 pub(crate) fn encoder_args(encoder:&str)->Vec<&'static str>{match encoder{
-    "h264_videotoolbox"=>vec!["-c:v","h264_videotoolbox","-allow_sw","0","-b:v","5M","-maxrate","8M","-bufsize","8M"],
+    "h264_videotoolbox"=>vec!["-c:v","h264_videotoolbox","-realtime","1","-allow_sw","0","-b:v","5M","-maxrate","8M","-bufsize","8M"],
     "h264_nvenc"=>vec!["-c:v","h264_nvenc","-forced-idr","1","-preset","p4","-rc","vbr","-cq","20","-b:v","5M","-maxrate","8M","-bufsize","8M"],
     "h264_amf"=>vec!["-c:v","h264_amf","-quality","speed","-rc","cqp","-qp_i","20","-qp_p","22"],
     "h264_qsv"=>vec!["-c:v","h264_qsv","-forced_idr","1","-preset","veryfast","-global_quality","22"],
     _=>vec!["-c:v","libx264","-preset","veryfast","-crf","18"],
 }}
+/// Where the chosen hardware encoder is remembered between launches. The probe runs
+/// FFmpeg up to three times (seconds on a cold or busy PC) and used to sit on the path
+/// of the first recording after every start of the app.
+static ENCODER_CACHE:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+static ENCODER:Mutex<Option<(Option<String>,Instant)>>=Mutex::new(None);
+const ENCODER_CACHE_DAYS:u64=14;
+pub(crate) fn remember_encoder_cache(app:&tauri::AppHandle){
+    if ENCODER_CACHE.get().is_some(){return;}
+    if let Ok(dir)=app.path().app_cache_dir(){let _=ENCODER_CACHE.set(dir.join("video-encoder.txt"));}
+}
+/// Identifies the encoder environment: the FFmpeg build and the primary graphics
+/// adapter with its driver. Any change asks the encoders again.
+fn encoder_signature(binary:&Path)->Option<String>{
+    let meta=fs::metadata(binary).ok()?;
+    let modified=meta.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0);
+    #[cfg(windows)]
+    let adapter={
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIFactory1,IDXGIDevice};
+        unsafe{
+            let factory:IDXGIFactory1=CreateDXGIFactory1().ok()?;
+            let adapter=factory.EnumAdapters1(0).ok()?;
+            let desc=adapter.GetDesc1().ok()?;
+            let len=desc.Description.iter().position(|c|*c==0).unwrap_or(desc.Description.len());
+            let driver=adapter.CheckInterfaceSupport(&<IDXGIDevice as windows::core::Interface>::IID).unwrap_or(0);
+            format!("{}:{:04x}:{:04x}:{driver}",String::from_utf16_lossy(&desc.Description[..len]),desc.VendorId,desc.DeviceId)
+        }
+    };
+    #[cfg(not(windows))]
+    let adapter=String::new();
+    Some(format!("v1|{}|{modified}|{adapter}",meta.len()))
+}
+fn now_seconds()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs()).unwrap_or(0)}
+fn load_encoder(binary:&Path)->Option<String>{
+    let text=fs::read_to_string(ENCODER_CACHE.get()?).ok()?;
+    let mut lines=text.lines();
+    let (signature,name,saved)=(lines.next()?,lines.next()?,lines.next()?.parse::<u64>().ok()?);
+    let fresh=now_seconds().saturating_sub(saved)<ENCODER_CACHE_DAYS*86_400;
+    (fresh&&["h264_nvenc","h264_amf","h264_qsv","h264_videotoolbox"].contains(&name)&&encoder_signature(binary)?==signature).then(||name.to_string())
+}
+fn save_encoder(binary:&Path,name:&str){
+    let (Some(path),Some(signature))=(ENCODER_CACHE.get(),encoder_signature(binary)) else {return};
+    if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}
+    let _=fs::write(path,format!("{signature}
+{name}
+{}
+",now_seconds()));
+}
+#[cfg(windows)]
+static DDA_FAILURES: std::sync::LazyLock<Mutex<std::collections::HashMap<(u32, u32, u32), Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(windows)]
+pub(crate) fn dda_recently_failed(key: (u32, u32, u32)) -> bool {
+    DDA_FAILURES.lock().is_ok_and(|mut failures| {
+        failures.retain(|_, at| at.elapsed() < Duration::from_secs(600));
+        failures.contains_key(&key)
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn remember_dda_failure(key: (u32, u32, u32)) {
+    if let Ok(mut failures) = DDA_FAILURES.lock() {
+        failures.insert(key, Instant::now());
+    }
+}
+
+/// A remembered encoder failed to start a real capture: ask the encoders again next time.
+pub(crate) fn forget_hardware_encoder(){
+    if let Ok(mut cached)=ENCODER.lock(){
+        *cached=None;
+        if let Some(path)=ENCODER_CACHE.get(){let _=fs::remove_file(path);}
+    }
+}
 pub(crate) fn hardware_encoder(binary:&Path)->Result<String,String>{
-    static ENCODER:Mutex<Option<String>>=Mutex::new(None);
-    let mut cached=ENCODER.lock().map_err(|_|"Codificador ocupado")?;if let Some(value)=cached.as_ref(){return Ok(value.clone());}
+    const MISSING:&str="No hay codificador de video por hardware compatible. La grabación hacia atrás queda detenida para evitar una carga continua en la CPU";
+    // A machine without one must not launch three probes before every recording;
+    // a card that was only busy is asked again after a while.
+    let mut cached=ENCODER.lock().map_err(|_|"Codificador ocupado")?;
+    match cached.as_ref(){
+        Some((Some(value),_))=>return Ok(value.clone()),
+        Some((None,at)) if at.elapsed()<Duration::from_secs(600)=>return Err(MISSING.into()),
+        _=>{}
+    }
+    if let Some(name)=load_encoder(binary){*cached=Some((Some(name.clone()),Instant::now()));return Ok(name);}
     #[cfg(windows)]
     let candidates=["h264_nvenc","h264_amf","h264_qsv"];
     #[cfg(target_os="macos")]
@@ -149,16 +231,10 @@ pub(crate) fn hardware_encoder(binary:&Path)->Result<String,String>{
     // NVENC rejects frames under ~145 px, so a smaller probe always missed NVIDIA cards.
     for name in candidates{
         let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-f","lavfi","-i","color=size=256x256:rate=30","-t","0.1","-an"]).args(encoder_args(name)).args(["-f","null","-"]).stdout(Stdio::null()).stderr(Stdio::null());
-        if run_command(&mut cmd,Duration::from_secs(4)).is_ok(){*cached=Some(name.into());return Ok(name.into());}
+        if run_command(&mut cmd,Duration::from_secs(4)).is_ok(){*cached=Some((Some(name.into()),Instant::now()));save_encoder(binary,name);return Ok(name.into());}
     }
-    Err("No hay codificador de video por hardware compatible. La grabación hacia atrás queda detenida para evitar una carga continua en la CPU".into())
-}
-/// Opens a short session with the encoder at the real output size. A probe pass at
-/// launch does not guarantee a session now: consumer cards cap concurrent sessions.
-#[cfg(windows)]
-pub(crate) fn encoder_opens(binary:&Path,name:&str,size:(u32,u32))->bool{
-    let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-f","lavfi","-i",&format!("color=size={}x{}:rate=30",size.0,size.1),"-frames:v","2","-an"]).args(encoder_args(name)).args(["-f","null","-"]).stdout(Stdio::null()).stderr(Stdio::null());
-    run_command(&mut cmd,Duration::from_secs(3)).is_ok()
+    *cached=Some((None,Instant::now()));
+    Err(MISSING.into())
 }
 pub(crate) fn probe(binary:&Path,path:&Path)->Result<String,String>{
     let mut command=command(binary);command.args(["-hide_banner","-i"]).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -178,26 +254,61 @@ struct Screen{x:i32,y:i32,width:u32,height:u32,name:String,
     region:crate::screen::Region,
 }
 #[cfg(target_os="macos")]
-fn dda_index(_name:&str)->Option<u32>{None}
+pub(crate) fn dda_index(_name:&str)->Option<u32>{None}
 #[cfg(windows)]
-fn dda_index(name:&str)->Option<u32>{
+pub(crate) fn dda_index(name:&str)->Option<u32>{
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIFactory1};
     unsafe{let factory:IDXGIFactory1=CreateDXGIFactory1().ok()?;let adapter=factory.EnumAdapters1(0).ok()?;
         for index in 0..16{let Ok(output)=adapter.EnumOutputs(index)else{break};let desc=output.GetDesc().ok()?;
             let len=desc.DeviceName.iter().position(|c|*c==0).unwrap_or(desc.DeviceName.len());if String::from_utf16_lossy(&desc.DeviceName[..len])==name{return Some(index);}}
     }None
 }
+/// Finds the DXGI output index and monitor-local offset when `x,y,width,height`
+/// lies completely inside a single DXGI output on the primary adapter.
+#[cfg(windows)]
+pub(crate) fn dda_region_output(x:i32,y:i32,width:u32,height:u32)->Option<(u32,i32,i32)>{
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIFactory1};
+    let right=(x as i64).checked_add(width as i64)?;
+    let bottom=(y as i64).checked_add(height as i64)?;
+    unsafe{
+        let factory:IDXGIFactory1=CreateDXGIFactory1().ok()?;
+        let adapter=factory.EnumAdapters1(0).ok()?;
+        for index in 0..16{
+            let Ok(output)=adapter.EnumOutputs(index)else{break};
+            let Ok(desc)=output.GetDesc()else{continue};
+            let rect=desc.DesktopCoordinates;
+            if (x as i64)>=rect.left as i64 && (y as i64)>=rect.top as i64
+                && right<=rect.right as i64 && bottom<=rect.bottom as i64 {
+                let len=desc.DeviceName.iter().position(|c|*c==0).unwrap_or(desc.DeviceName.len());
+                let name=String::from_utf16_lossy(&desc.DeviceName[..len]);
+                let idx=dda_index(&name).unwrap_or(index);
+                return Some((idx,x-rect.left,y-rect.top));
+            }
+        }
+    }
+    None
+}
 fn dimensions(width:u32,height:u32)->(u32,u32){let scale=(1920./width.max(1) as f64).min(1080./height.max(1) as f64).min(1.);((width as f64*scale) as u32/2*2,(height as f64*scale) as u32/2*2)}
 fn capture_command(binary:&Path,screen:&Screen,encoder:&str,dir:&Path,dda:Option<u32>)->Result<Command,String>{
     let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-y"]);
-    #[cfg(windows)]
-    if let Some(index)=dda{cmd.args(["-f","lavfi","-i"]).arg(format!("ddagrab=output_idx={index}:framerate=30:draw_mouse=1"));}
-    else{cmd.args(["-f","gdigrab","-framerate","30","-probesize","32","-analyzeduration","0","-draw_mouse","1","-offset_x"]).arg(screen.x.to_string()).arg("-offset_y").arg(screen.y.to_string()).arg("-video_size").arg(format!("{}x{}",screen.width,screen.height)).args(["-i","desktop"]);}
     let (width,height)=dimensions(screen.width,screen.height);
+    #[cfg(windows)]
+    {
+        if let Some(index)=dda{cmd.args(["-f","lavfi","-i"]).arg(format!("ddagrab=output_idx={index}:framerate=30:draw_mouse=1"));}
+        else{cmd.args(["-f","gdigrab","-framerate","30","-probesize","32","-analyzeduration","0","-draw_mouse","1","-offset_x"]).arg(screen.x.to_string()).arg("-offset_y").arg(screen.y.to_string()).arg("-video_size").arg(format!("{}x{}",screen.width,screen.height)).args(["-i","desktop"]);}
+        let scale=if (screen.width,screen.height)!=(width,height){format!("scale={width}:{height},")}else{String::new()};
+        let filter=format!("{}{scale}format=nv12,setpts=PTS-STARTPTS",if dda.is_some(){"hwdownload,format=bgra,"}else{""});
+        cmd.args(["-vf",&filter]);
+    }
     #[cfg(target_os="macos")]
-    cmd.args(["-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate","30","-i","pipe:0"]);
-    let filter=format!("{}scale={width}:{height},format=nv12,setpts=PTS-STARTPTS",if dda.is_some(){"hwdownload,format=bgra,"}else{""});
-    cmd.args(["-vf",&filter,"-an"]).args(encoder_args(encoder)).args(["-g","30","-bf","0","-force_key_frames","expr:gte(t,n_forced*1)","-f","segment","-segment_time","1","-segment_format","mpegts","-reset_timestamps","1","-segment_list_type","csv","-segment_list_size","610","-segment_list"]).arg(dir.join("index.csv")).args(["-progress","pipe:1","-stats_period","0.25"]).arg(dir.join("part-%09d.ts")).stdin(if cfg!(target_os="macos"){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::from(fs::File::create(dir.join("capture.log")).map_err(|e|e.to_string())?));Ok(cmd)
+    {
+        let _=dda;
+        cmd.args(["-use_wallclock_as_timestamps","1","-f","rawvideo","-pixel_format","nv12","-video_size",&format!("{width}x{height}"),"-i","pipe:0","-vf","setpts=PTS-STARTPTS"]);
+    }
+    cmd.arg("-an").args(encoder_args(encoder));
+    #[cfg(target_os="macos")]
+    cmd.args(["-pix_fmt","nv12","-fps_mode","cfr","-r","30"]);
+    cmd.args(["-g","30","-bf","0","-force_key_frames","expr:gte(t,n_forced*1)","-f","segment","-segment_time","1","-segment_format","mpegts","-reset_timestamps","1","-segment_list_type","csv","-segment_list_size","610","-segment_list"]).arg(dir.join("index.csv")).args(["-progress","pipe:1","-stats_period","0.25"]).arg(dir.join("part-%09d.ts")).stdin(if cfg!(target_os="macos"){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::from(fs::File::create(dir.join("capture.log")).map_err(|e|e.to_string())?));Ok(cmd)
 }
 struct Temporary{path:PathBuf}
 impl Drop for Temporary{fn drop(&mut self){let _=fs::remove_dir_all(&self.path);}}

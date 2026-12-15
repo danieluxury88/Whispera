@@ -71,9 +71,9 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
   scene.environment = track(pmrem.fromScene(env, 0.03)).texture;
 
   const key = new THREE.DirectionalLight(0xffffff, 2.4);
-  key.position.set(-3.5, 7, 4.5); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+  key.position.set(-3.5, 7, 4.5); key.castShadow = true; key.shadow.mapSize.set(512, 512);
   const sc = key.shadow.camera; sc.left = -5; sc.right = 5; sc.top = 5; sc.bottom = -5; sc.near = 1; sc.far = 25;
-  key.shadow.radius = 9; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+  key.shadow.radius = 4; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
   scene.add(key);
   const rim = new THREE.DirectionalLight(0xffe7c4, 1.8); rim.position.set(4, 3, -5); scene.add(rim);
 
@@ -101,7 +101,7 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     for (let i = 0; i < p.count; i++) p.setZ(i, p.getZ(i) + sign * bulgeZ(p.getX(i)));
     geo.computeVertexNormals();
   };
-  const ext = { depth: 0.04, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 10, curveSegments: 40 };
+  const ext = { depth: 0.04, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 4, curveSegments: 18 };
   const backGeo = track(new THREE.ExtrudeGeometry(backShape(), ext)); backGeo.translate(0, 0, -0.02); bulge(backGeo, -0.5);
   const frontGeo = track(new THREE.ExtrudeGeometry(rectShape(FW, FH, R), ext)); frontGeo.translate(0, 0, -0.02); bulge(frontGeo, 1);
 
@@ -334,9 +334,11 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
 
   let raf = 0, disposed = false, mode: RealisticFolderMode = 'idle';
   let origin = performance.now(), offset = 0, t = 0;
+  const isHidden = () => typeof document !== 'undefined' && document.hidden;
   const clock = () => (performance.now() - origin) / 1000;
   const rest = () => { t = 0; raf = 0; draw(0, 0); };
   const frame = () => {
+    if (disposed || isHidden()) { raf = 0; return; }
     const sec = clock();
     if (mode === 'listening') t = Math.min(LISTEN_HOLD, offset + sec / CYCLE);
     else if (mode === 'transcribing' || mode === 'demo') t = ((offset + sec / CYCLE) % 1);
@@ -347,6 +349,21 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     draw(sec, t);
     raf = requestAnimationFrame(frame);
   };
+  const onVisibility = () => {
+    if (disposed) return;
+    if (isHidden()) {
+      cancelAnimationFrame(raf); raf = 0;
+      return;
+    }
+    if (!raf && !reducedMotion && mode !== 'idle') {
+      origin = performance.now();
+      offset = t;
+      frame();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
   const setMode = (next: RealisticFolderMode) => {
     if (disposed || next === mode) return;
     const previous = mode, at = t;
@@ -366,7 +383,7 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     } else {
       offset = 0;
     }
-    frame();
+    if (!isHidden()) frame();
   };
   // Compile every shader up front. Waveform, halo, sparkles and the new sheet are hidden at rest,
   // so three.js would otherwise compile them on the first recording frame and stall ~60 ms.
@@ -403,6 +420,9 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     },
     dispose() {
       disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
       cancelAnimationFrame(raf);
       stitches.dispose(); mark.dispose();
       disposables.forEach(item => item.dispose());

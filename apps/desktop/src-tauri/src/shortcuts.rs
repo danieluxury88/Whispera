@@ -16,6 +16,9 @@ pub struct Capture {
     gate: Mutex<()>,
 }
 
+/// Mirror of `Capture::active` for the keyboard hook, which must not touch app state.
+pub static CHOOSING: AtomicBool = AtomicBool::new(false);
+
 pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     let state = app.state::<Capture>();
     let _gate = state.gate.lock().map_err(|_| "Atajos ocupados")?;
@@ -47,11 +50,11 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     let mut values = vec![settings.hotkey, screen.hotkey, screen.image_hotkey];
     if cfg!(windows) {
         values.push(settings.reader_hotkey);
-        values.push(settings.reader_terminal_hotkey);
     }
     values.extend([crate::library::hotkey(app), crate::replay::hotkey(app)]);
     values.retain(|key| !key.is_empty());
     state.active.store(true, Ordering::SeqCst);
+    CHOOSING.store(true, Ordering::SeqCst);
     if active {
         // Native global shortcuts are consumed before a focused input sees them.
         // Temporarily release only Whispera's keys, including the current combo.
@@ -70,6 +73,7 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
                     let _ = register(app, value);
                 }
                 state.active.store(false, Ordering::SeqCst);
+                CHOOSING.store(false, Ordering::SeqCst);
                 return Err(error);
             }
         }
@@ -81,6 +85,7 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
             }
         }
         state.active.store(false, Ordering::SeqCst);
+        CHOOSING.store(false, Ordering::SeqCst);
         if let Some(error) = failure {
             return Err(error);
         }
@@ -182,7 +187,6 @@ pub async fn save_all_shortcuts(
     app: tauri::AppHandle,
     voice: String,
     reader: String,
-    reader_terminal: String,
     video: String,
     image: String,
     library: Option<String>,
@@ -199,7 +203,6 @@ pub async fn save_all_shortcuts(
         let mut next = vec![parse(&voice)?, parse(&video)?, parse(&image)?, parse(&library)?];
         if cfg!(windows) {
             next.push(parse(&reader)?);
-            next.push(parse(&reader_terminal)?);
         }
         let replay_key = crate::replay::hotkey(&app);
         if (!replay_key.is_empty() && next.contains(&parse(&replay_key)?))
@@ -209,7 +212,7 @@ pub async fn save_all_shortcuts(
                 .enumerate()
                 .any(|(i, key)| next[..i].contains(key))
         {
-            return Err("Elegí seis atajos distintos. Escape se reserva para salir.".into());
+            return Err("Elegí atajos distintos. Escape se reserva para salir.".into());
         }
         let store = app.state::<crate::storage::Store>();
         let mut settings: crate::storage::Settings = store.get("settings")?;
@@ -223,7 +226,6 @@ pub async fn save_all_shortcuts(
         let old: Vec<Shortcut> = [
             settings.hotkey.as_str(),
             settings.reader_hotkey.as_str(),
-            settings.reader_terminal_hotkey.as_str(),
             preferences.hotkey.as_str(),
             preferences.image_hotkey.as_str(),
             &crate::library::hotkey(&app),
@@ -246,7 +248,6 @@ pub async fn save_all_shortcuts(
             }
             settings.hotkey = voice;
             settings.reader_hotkey = reader;
-            settings.reader_terminal_hotkey = reader_terminal;
             preferences.hotkey = video;
             preferences.image_hotkey = image;
             library_preferences["toggleHotkey"] = serde_json::json!(library);
