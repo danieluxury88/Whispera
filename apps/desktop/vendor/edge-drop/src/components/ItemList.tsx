@@ -27,10 +27,14 @@ const getVerticalPinnedLabelStyle = (text: string): React.CSSProperties => {
   return { fontSize: 'calc(7.0px * var(--font-scale, 1))', letterSpacing: '0em' }
 }
 
+// Cards mounted per tab switch / open; more load as the list nears its end.
+const FIRST_PAGE = 24
+const NEXT_PAGE = 40
+
 export function ItemList() {
   const { t } = useTranslation()
-  const { pinned, recent } = useFilteredItems()
-  const query = useStore((s) => s.query)
+  // Deferred filter/query: scroll memory and paging follow the list actually on screen.
+  const { pinned, recent, typeFilter: deferredFilter, query } = useFilteredItems()
   const listRef = useRef<HTMLDivElement>(null)
 
   const total = pinned.length + recent.length
@@ -39,7 +43,7 @@ export function ItemList() {
   const settings = useStore((s) => s.settings)
   const isHorizontal = settings.stickPosition === 'top'
 
-  const typeFilter = useStore((s) => s.typeFilter) || 'all'
+  const typeFilter = deferredFilter || 'all'
   const filterScrollMap = useRef<Record<string, { top: number; left: number }>>({})
   const prevFilterRef = useRef(typeFilter)
 
@@ -300,7 +304,22 @@ export function ItemList() {
     stopScrolling()
   }
 
-  const filterKey = `${typeFilter}:${query}`
+  // Paging resets in the same render as a filter/query switch (an effect-driven reset
+  // rendered the previous, longer page first and then re-rendered).
+  const pageKey = `${typeFilter}|${query}`
+  const [paging, setPaging] = useState({ key: pageKey, limit: FIRST_PAGE })
+  const visibleLimit = paging.key === pageKey ? paging.limit : FIRST_PAGE
+  const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    handleScroll(e)
+    const el = e.currentTarget
+    const nearEnd = isHorizontal
+      ? el.scrollLeft + el.clientWidth >= el.scrollWidth - 280
+      : el.scrollTop + el.clientHeight >= el.scrollHeight - 280
+    if (nearEnd && visibleLimit < recent.length) {
+      setPaging({ key: pageKey, limit: Math.min(recent.length, visibleLimit + NEXT_PAGE) })
+    }
+  }
+  const shownRecent = recent.length > visibleLimit ? recent.slice(0, visibleLimit) : recent
 
   return (
     <div
@@ -309,18 +328,12 @@ export function ItemList() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeaveOrDrop}
       onDrop={handleDragLeaveOrDrop}
-      onScroll={handleScroll}
+      onScroll={handleListScroll}
     >
       {total === 0 ? (
         <EmptyState filtered={query.trim().length > 0} />
       ) : (
-        <motion.div
-          key={filterKey}
-          className="list-stack"
-          initial={{ opacity: 0.45 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
-        >
+        <div className="list-stack">
           {pinned.length > 0 && (
             <section className="pinned-section">
               <div
@@ -371,12 +384,12 @@ export function ItemList() {
                   <span className="recent-label-text">{t('item.recent')}</span>
                 </div>
               )}
-              {recent.map((it) => (
+              {shownRecent.map((it) => (
                 <ClipboardItemCard key={it.id} item={it} />
               ))}
             </section>
           )}
-        </motion.div>
+        </div>
       )}
 
       <AnimatePresence>

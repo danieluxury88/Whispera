@@ -1,1 +1,1 @@
-Las grabaciones de pantalla ya no se cortan si la PC se traba un momento, y si una falla, Whispera la recupera sola con su transcripción. La grabadora arranca al primer intento y deshacer y rehacer están en la barra de dibujo.
+Whispera más rápida y liviana: Impr Pant y portapapeles abren a la primera, anotás y copiás al instante, dock de monitores para grabar, nuevas secciones Transcribir y Convertir archivo, fondo con imagen y pegado más confiable.

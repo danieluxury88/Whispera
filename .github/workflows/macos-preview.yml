@@ -90,6 +90,8 @@ jobs:
   windows-regression:
     if: github.repository == 'SikJa/Whispera'
     runs-on: windows-latest
+    env:
+      TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON
     timeout-minutes: 45
     defaults:
       run:
@@ -168,4 +170,4 @@ jobs:
       - name: Publish verified DMGs, portable apps and the separate Mac update feed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/publish-macos-preview.mjs --artifacts .local/macos-artifacts --source "$GITHUB_SHA" --notes docs/releases/0.3.0-beta.5.md --publish
+        run: node scripts/publish-macos-preview.mjs --artifacts .local/macos-artifacts --source "$GITHUB_SHA" --notes docs/releases/0.3.0-beta.6.md --publish

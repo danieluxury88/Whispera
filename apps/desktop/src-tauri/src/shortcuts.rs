@@ -16,6 +16,9 @@ pub struct Capture {
     gate: Mutex<()>,
 }
 
+/// Mirror of `Capture::active` for the keyboard hook, which must not touch app state.
+pub static CHOOSING: AtomicBool = AtomicBool::new(false);
+
 pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     let state = app.state::<Capture>();
     let _gate = state.gate.lock().map_err(|_| "Atajos ocupados")?;
@@ -51,6 +54,7 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
     values.extend([crate::library::hotkey(app), crate::replay::hotkey(app)]);
     values.retain(|key| !key.is_empty());
     state.active.store(true, Ordering::SeqCst);
+    CHOOSING.store(true, Ordering::SeqCst);
     if active {
         // Native global shortcuts are consumed before a focused input sees them.
         // Temporarily release only Whispera's keys, including the current combo.
@@ -69,6 +73,7 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
                     let _ = register(app, value);
                 }
                 state.active.store(false, Ordering::SeqCst);
+                CHOOSING.store(false, Ordering::SeqCst);
                 return Err(error);
             }
         }
@@ -80,6 +85,7 @@ pub fn capture(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
             }
         }
         state.active.store(false, Ordering::SeqCst);
+        CHOOSING.store(false, Ordering::SeqCst);
         if let Some(error) = failure {
             return Err(error);
         }

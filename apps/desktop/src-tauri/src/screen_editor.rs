@@ -45,6 +45,7 @@ pub struct Editor {
     region: Mutex<Option<Region>>,
     monitor: Mutex<Option<Region>>,
     image: Mutex<Vec<u8>>,
+    raw_image: Mutex<Option<image::RgbaImage>>,
     feedback: Mutex<serde_json::Value>,
 }
 impl Editor {
@@ -55,7 +56,8 @@ impl Editor {
         self.compact.store(false,Ordering::SeqCst);
         if let Ok(mut value)=self.docks.lock(){*value=Default::default();}
         if let Ok(mut value)=self.context.lock(){*value=None;}
-        if let Ok(mut bytes)=self.image.lock(){bytes.clear();}
+        if let Ok(mut bytes)=self.image.lock(){*bytes=Vec::new();}
+        if let Ok(mut raw)=self.raw_image.lock(){*raw=None;}
         if let Ok(mut region)=self.region.lock(){*region=None;}
         if let Ok(mut monitor)=self.monitor.lock(){*monitor=None;}
         if let Ok(mut feedback)=self.feedback.lock(){*feedback=serde_json::json!({});}
@@ -81,15 +83,49 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
     let scope=if secondary {"image-session"}else{"screen"};
     let editor=session::editor(app,scope);
     editor.clear();
-    for base in ["screen-ink","screen-tools","screen-hud"] {
+    for base in ["screen-ink","screen-tools"] {
         if let Some(w)=app.get_webview_window(&session::label(scope,base)) {
             let _=w.set_ignore_cursor_events(true);
+            let _=crate::floating_window::set_pixel_rects(&w, None, 0);
             let _=w.hide();let _=session::emit_window(&w,"screen-editor-reset",Option::<Context>::None);
         }
     }
 }
+/// Releases idle capture editor WebView2 windows after capture inactivity. The main
+/// editor is suspended, not destroyed: recreating both WebViews took about a second
+/// (more on a loaded PC), so the first capture after a pause opened an editor that
+/// could not draw or copy yet. The rare secondary session is still destroyed.
+pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    for base in ["screen-tools", "screen-ink"] {
+        if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
+            if !w.is_visible().unwrap_or(true) {
+                if secondary {
+                    let _ = w.destroy();
+                } else {
+                    suspend_window(&w);
+                }
+            }
+        }
+    }
+}
+/// Hidden editor WebView: tell Chromium it is not shown, lower its memory target and
+/// suspend its renderer. `wake_window` undoes it before the next use.
+fn suspend_window(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    let _ = window.with_webview(|webview| unsafe {
+        let _ = webview.controller().SetIsVisible(false);
+    });
+    crate::set_webview_memory_low(window, true, true);
+}
+fn wake_window(window: &tauri::WebviewWindow) {
+    crate::set_webview_visible(window, true);
+}
 pub fn context_for(app:&tauri::AppHandle,scope:&str)->Option<Context> {
     session::editor(app,scope).context.lock().unwrap_or_else(|e|e.into_inner()).clone()
+}
+pub(crate) fn region_for(app:&tauri::AppHandle,scope:&str)->Option<Region> {
+    *session::editor(app,scope).region.lock().unwrap_or_else(|e|e.into_inner())
 }
 fn window(
     app: &tauri::AppHandle,
@@ -106,7 +142,6 @@ fn window(
     )
     .title(match label.replacen("image-","screen-",1).as_str() {
         "screen-tools" => "Whispera · Herramientas de captura",
-        "screen-hud" => "Whispera · Controles de captura",
         _ => "Whispera · Anotaciones",
     })
     .transparent(true)
@@ -143,13 +178,19 @@ fn window(
     }
     Ok(window)
 }
-fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::WebviewWindow; 3], String> {
+fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::WebviewWindow; 2], String> {
     let editor=session::editor(app,scope);
     let _gate=editor.windows.lock().map_err(|_|"Herramientas ocupadas")?;
     let ink=window(app,&session::label(scope,"screen-ink"),session::secondary(scope))?;
     let tools=window(app,&session::label(scope,"screen-tools"),true)?;
-    let hud=window(app,&session::label(scope,"screen-hud"),true)?;
-    Ok([ink,tools,hud])
+    // Resume a WebView suspended by the idle cleanup before any event is sent to it.
+    for w in [&ink,&tools] {wake_window(w);}
+    Ok([ink,tools])
+}
+/// Creates the ink and tool windows now (or waits for a running warm-up) without
+/// configuring them, so a caller can do it outside the capture gate.
+pub(crate) fn prepare(app: &tauri::AppHandle, scope: &str) -> Result<(), String> {
+    prepare_windows(app, scope).map(|_| ())
 }
 // Start only once the selector is visible. No extra sessions are created at
 // startup, and a fast selection shares this creation gate instead of racing it.
@@ -165,23 +206,29 @@ pub(crate) fn warm(app: &tauri::AppHandle, scope: &str) {
 }
 pub(crate) fn raise_controls(app: &tauri::AppHandle) {
     let mut windows=Vec::new();
-    let image_freeze_visible=app.webview_windows().iter().any(|(label,window)|label.starts_with("image-freeze-")&&window.is_visible().unwrap_or(false));
+    #[cfg(windows)]
+    let mut native_anchors: Vec<(bool, tauri::WebviewWindow)> = Vec::new();
+    let image_freeze_visible=app.webview_windows().iter().any(|(label,window)|label.starts_with("image-freeze-")&&window.is_visible().unwrap_or(false))
+        || screen::native_backdrop_active(true);
     for scope in ["screen","image-session"] {
+        let secondary=session::secondary(scope);
         // Keep the ongoing video's input surfaces below the still-image freeze.
-        if !session::secondary(scope)&&image_freeze_visible {continue;}
+        if !secondary&&image_freeze_visible {continue;}
         // The still editor must also stay above the primary video's controls.
-        {
-            if let Some(ink)=app.get_webview_window(&session::label(scope,"screen-ink")) {
-                if ink.is_visible().unwrap_or(false){windows.push(ink);}
+        if let Some(ink)=app.get_webview_window(&session::label(scope,"screen-ink")) {
+            if ink.is_visible().unwrap_or(false){
+                #[cfg(windows)]
+                if screen::native_backdrop_active(secondary) {
+                    native_anchors.push((secondary, ink.clone()));
+                }
+                windows.push(ink);
             }
         }
         for (label,source) in app.webview_windows() {
-            if label.starts_with(if session::secondary(scope){"image-select-"}else{"screen-select-"})&&source.is_visible().unwrap_or(false){windows.push(source);}
+            if label.starts_with(if secondary{"image-select-"}else{"screen-select-"})&&source.is_visible().unwrap_or(false){windows.push(source);}
         }
-        for base in ["screen-tools","screen-hud"] {
-            if let Some(window)=app.get_webview_window(&session::label(scope,base)) {
-                if window.is_visible().unwrap_or(false){windows.push(window);}
-            }
+        if let Some(window)=app.get_webview_window(&session::label(scope,"screen-tools")) {
+            if window.is_visible().unwrap_or(false){windows.push(window);}
         }
     }
     let app_copy=app.clone();
@@ -191,6 +238,12 @@ pub(crate) fn raise_controls(app: &tauri::AppHandle) {
             // Reorder the actual HWND so the ink cannot cover the white border.
             let result=raise_window(&window);
             if let Err(error)=result {let _=app_copy.state::<crate::storage::Store>().event(&format!("No se pudo mostrar el borde de captura: {error}"));}
+        }
+        #[cfg(windows)]
+        for (secondary, ink) in native_anchors {
+            if let Ok(hwnd) = ink.hwnd() {
+                screen::lower_native_backdrop(secondary, windows::Win32::Foundation::HWND(hwnd.0));
+            }
         }
     });
 }
@@ -356,11 +409,16 @@ fn place_controls(
 }
 fn measured_tool_bounds(region:Region,monitor:Region,scale:f64,dock:&crate::capture_docks::Dock,compact:bool)->Region {
     let mut automatic=tool_bounds(region,monitor,scale,dock.compact||compact);
-    if dock.horizontal && dock.size.is_none(){std::mem::swap(&mut automatic.width,&mut automatic.height);}
+    if dock.size.is_none() {
+        let w = pixels(if dock.compact || compact { 210. } else { 468. }, scale);
+        let h = pixels(if dock.compact || compact { 44. } else { 86. }, scale);
+        automatic.width = w.min(monitor.width.saturating_sub(16).max(1));
+        automatic.height = h.min(monitor.height.saturating_sub(16).max(1));
+    }
     let mut result=crate::capture_docks::placed(automatic,monitor,dock,scale);
     if dock.anchor.is_none(){
-        result=external_dock(region,monitor,result.width,result.height,pixels(10.,scale) as i32,!dock.horizontal,None);
-        if dock.horizontal && intersection(region,monitor)==monitor.width as u64*monitor.height as u64 {result.y=monitor.y+pixels(10.,scale) as i32;}
+        result=external_dock(region,monitor,result.width,result.height,pixels(10.,scale) as i32,false,None);
+        if intersection(region,monitor)==monitor.width as u64*monitor.height as u64 {result.y=monitor.y+monitor.height as i32-result.height as i32-pixels(16.,scale) as i32;}
     }
     result
 }
@@ -413,11 +471,9 @@ pub(crate) fn preview_controls(app:&tauri::AppHandle,source:&tauri::WebviewWindo
     let editor=session::editor(app,source.label());
     let monitor=editor.monitor.lock().map_err(|_|"Editor ocupado")?.ok_or("Monitor no disponible")?;
     let mut positions=Vec::new();
-    for base in ["screen-tools","screen-hud"] {
-        if let Some(window)=app.get_webview_window(&session::label(source.label(),base)) {
-            let dock=configured_dock(app,&ctx,region,monitor,window.label(),editor.compact.load(Ordering::SeqCst))?;
-            positions.push((window,dock));
-        }
+    if let Some(window)=app.get_webview_window(&session::label(source.label(),"screen-tools")) {
+        let dock=configured_dock(app,&ctx,region,monitor,window.label(),editor.compact.load(Ordering::SeqCst))?;
+        positions.push((window,dock));
     }
     let app_copy=app.clone();let scope=source.label().to_string();let id=ctx.id;
     app.run_on_main_thread(move||{
@@ -528,14 +584,46 @@ pub fn open(
 ) -> Result<(), String> {
     open_with_image(app, source, rect, region, kind, None)
 }
-pub fn copy_immediately(
+/// Saves only the 4 corner squares touched by `round_rgba` (~12 KB at 2x DPI)
+/// so auto-copy can avoid cloning an entire multi-megabyte image buffer.
+fn backup_corners(image: &image::RgbaImage, scale: f64) -> Vec<(u32, u32, [u8; 4])> {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0. {
+        return Vec::new();
+    }
+    let radius = (14. * scale).min(width as f64 / 2.).min(height as f64 / 2.);
+    let extent = radius.ceil() as u32;
+    let mut saved = Vec::with_capacity((extent as usize * extent as usize).saturating_mul(4));
+    for y in 0..extent {
+        for x in 0..extent {
+            let corners = [
+                (x, y),
+                (width - 1 - x, y),
+                (x, height - 1 - y),
+                (width - 1 - x, height - 1 - y),
+            ];
+            for (index, &(px, py)) in corners.iter().enumerate() {
+                if corners[..index].contains(&(px, py)) {
+                    continue;
+                }
+                saved.push((px, py, image.get_pixel(px, py).0));
+            }
+        }
+    }
+    saved
+}
+fn restore_corners(image: &mut image::RgbaImage, saved: &[(u32, u32, [u8; 4])]) {
+    for &(px, py, rgba) in saved {
+        *image.get_pixel_mut(px, py) = image::Rgba(rgba);
+    }
+}
+fn copy_rgba_now(
     app: &tauri::AppHandle,
-    source: &tauri::WebviewWindow,
-    rect: Rect,
-    region: Region,
-    original: Vec<u8>,
-) -> Result<bool, String> {
-    let rounded = crate::screen_capture::rounded_image(&original, source.scale_factor().map_err(|e| e.to_string())?)?;
+    scale: f64,
+    original: image::RgbaImage,
+) -> Result<Result<(), (String, image::RgbaImage)>, String> {
+    let corners = backup_corners(&original, scale);
+    let mut rounded = crate::screen_capture::round_rgba(original, scale)?;
     // The clipboard is what the user waits for: hand it the pixels directly (no PNG
     // round trip), release the frozen desktop, and save the history copy afterwards.
     let copy = (|| -> Result<(), String> {
@@ -543,24 +631,40 @@ pub fn copy_immediately(
         let image = tauri::image::Image::new(rounded.as_raw(), width, height);
         app.clipboard().write_image(&image).map_err(|e| e.to_string())
     })();
-    if copy.is_ok() {
-        let app = app.clone();
-        std::thread::spawn(move || {
-            let saved = (|| -> Result<(), String> {
-                let bytes = crate::screen_capture::rgba_png(&rounded)?;
-                let root = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("screenshots");
-                fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-                let path = root.join(format!("{}.png", uuid::Uuid::new_v4()));
-                fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-                crate::capture_history::remember(&app.state::<crate::storage::Store>(), "image", &path)
-            })();
-            if let Err(error) = saved {
-                let _ = app.state::<crate::storage::Store>().event(&format!("Captura copiada, pero no se guardo en el historial: {error}"));
-            }
-        });
+    match copy {
+        Ok(()) => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let saved = (|| -> Result<(), String> {
+                    let bytes = crate::screen_capture::rgba_png(&rounded)?;
+                    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("screenshots");
+                    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+                    let path = root.join(format!("{}.png", uuid::Uuid::new_v4()));
+                    fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                    crate::capture_history::remember(&app.state::<crate::storage::Store>(), "image", &path)
+                })();
+                if let Err(error) = saved {
+                    let _ = app.state::<crate::storage::Store>().event(&format!("Captura copiada, pero no se guardo en el historial: {error}"));
+                }
+            });
+            Ok(Ok(()))
+        }
+        Err(error) => {
+            restore_corners(&mut rounded, &corners);
+            Ok(Err((error, rounded)))
+        }
     }
-    if let Err(error) = copy {
-        open_with_image(app, source, rect, region, "image", Some(original))?;
+}
+pub fn copy_immediately_rgba(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    rect: Rect,
+    region: Region,
+    original: image::RgbaImage,
+) -> Result<bool, String> {
+    let scale = source.scale_factor().map_err(|e| e.to_string())?;
+    if let Err((error, restored)) = copy_rgba_now(app, scale, original)? {
+        open_with_rgba(app, source, rect, region, restored)?;
         *session::editor(app,source.label())
             .feedback
             .lock()
@@ -569,21 +673,33 @@ pub fn copy_immediately(
     }
     Ok(true)
 }
-pub(crate) fn open_with_image(
+#[cfg(windows)]
+pub(crate) fn copy_immediately_native_rgba(
+    app: &tauri::AppHandle,
+    source_label: &str,
+    monitor: Region,
+    scale: f64,
+    rect: Rect,
+    region: Region,
+    original: image::RgbaImage,
+) -> Result<bool, String> {
+    if let Err((error, restored)) = copy_rgba_now(app, scale, original)? {
+        open_native_rgba(app, source_label, monitor, scale, rect, region, restored)?;
+        *session::editor(app, source_label)
+            .feedback
+            .lock()
+            .map_err(|_| "Editor ocupado")? = serde_json::json!({"error": format!("No se pudo copiar automaticamente: {error}. La imagen sigue abierta para reintentar.")});
+        return Ok(false);
+    }
+    Ok(true)
+}
+pub(crate) fn open_with_rgba(
     app: &tauri::AppHandle,
     source: &tauri::WebviewWindow,
     rect: Rect,
     region: Region,
-    kind: &str,
-    image: Option<Vec<u8>>,
+    raw: image::RgbaImage,
 ) -> Result<(), String> {
-    hide_session(app,session::secondary(source.label()));
-    let opening=Instant::now();
-    let bytes = match image {
-        Some(bytes) => bytes,
-        None if kind == "image" => screenshot(app, region, true)?,
-        _ => Vec::new(),
-    };
     let scale = source.scale_factor().map_err(|e| e.to_string())?;
     let position = source.inner_position().map_err(|e| e.to_string())?;
     let size = source.inner_size().map_err(|e| e.to_string())?;
@@ -593,6 +709,72 @@ pub(crate) fn open_with_image(
         width: size.width,
         height: size.height,
         ..region
+    };
+    open_session(app, source.label(), Some(source), monitor, scale, rect, region, "image", Some(Vec::new()), Some(raw))
+}
+#[cfg(windows)]
+pub(crate) fn open_native_rgba(
+    app: &tauri::AppHandle,
+    source_label: &str,
+    monitor: Region,
+    scale: f64,
+    rect: Rect,
+    region: Region,
+    raw: image::RgbaImage,
+) -> Result<(), String> {
+    open_session(app, source_label, None, monitor, scale, rect, region, "image", Some(Vec::new()), Some(raw))
+}
+/// Video area chosen in the native selector: `source` is the (possibly just created)
+/// frame window; the monitor and scale come from the selection, not from the window.
+#[cfg(windows)]
+pub(crate) fn open_video_native(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    monitor: Region,
+    scale: f64,
+    rect: Rect,
+    region: Region,
+) -> Result<(), String> {
+    open_session(app, source.label(), Some(source), monitor, scale, rect, region, "video", None, None)
+}
+pub(crate) fn open_with_image(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    rect: Rect,
+    region: Region,
+    kind: &str,
+    image: Option<Vec<u8>>,
+) -> Result<(), String> {
+    let scale = source.scale_factor().map_err(|e| e.to_string())?;
+    let position = source.inner_position().map_err(|e| e.to_string())?;
+    let size = source.inner_size().map_err(|e| e.to_string())?;
+    let monitor = Region {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        ..region
+    };
+    open_session(app, source.label(), Some(source), monitor, scale, rect, region, kind, image, None)
+}
+fn open_session(
+    app: &tauri::AppHandle,
+    source_label: &str,
+    source: Option<&tauri::WebviewWindow>,
+    monitor: Region,
+    scale: f64,
+    rect: Rect,
+    region: Region,
+    kind: &str,
+    image: Option<Vec<u8>>,
+    raw_image: Option<image::RgbaImage>,
+) -> Result<(), String> {
+    hide_session(app,session::secondary(source_label));
+    let opening=Instant::now();
+    let bytes = match image {
+        Some(bytes) => bytes,
+        None if kind == "image" => screenshot(app, region, true)?,
+        _ => Vec::new(),
     };
     let hud_scale = fit_hud_scale(
         region,
@@ -604,7 +786,7 @@ pub(crate) fn open_with_image(
     );
     let hud_above = hud_anchor(region, monitor, scale, hud_scale).1;
     let ctx = Context {
-        id: format!("{}{}",if session::secondary(source.label()) {"image-"}else{""},uuid::Uuid::new_v4()),
+        id: format!("{}{}",if session::secondary(source_label) {"image-"}else{""},uuid::Uuid::new_v4()),
         kind: kind.into(),
         width: rect.width,
         height: rect.height,
@@ -612,16 +794,16 @@ pub(crate) fn open_with_image(
         hud_scale,
         hud_above,
         rect,
-        monitor_width: size.width as f64 / scale,
-        monitor_height: size.height as f64 / scale,
-        source_label: source.label().into(),
+        monitor_width: monitor.width as f64 / scale,
+        monitor_height: monitor.height as f64 / scale,
+        source_label: source_label.into(),
         frame_color: app
             .state::<crate::storage::Store>()
             .get::<screen::Preferences>("screen_preferences")
             .unwrap_or_default()
             .frame_color,
     };
-    let editor = session::editor(app,source.label());
+    let editor = session::editor(app,source_label);
     let mut docks=app.state::<crate::storage::Store>().get::<crate::capture_docks::Docks>("capture_dock_preferences").unwrap_or_default();
     docks.sanitize();
     editor.compact.store(docks.tools.compact,Ordering::SeqCst);
@@ -630,32 +812,35 @@ pub(crate) fn open_with_image(
     *editor.region.lock().map_err(|_| "Editor ocupado")? = Some(region);
     *editor.monitor.lock().map_err(|_| "Editor ocupado")? = Some(monitor);
     *editor.image.lock().map_err(|_| "Editor ocupado")? = bytes;
+    *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = raw_image;
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
     *editor.feedback.lock().map_err(|_| "Editor ocupado")? = serde_json::json!({});
-    let [ink,tools,hud] = prepare_windows(app,source.label())?;
+    let [ink,tools] = prepare_windows(app,source_label)?;
     #[cfg(target_os = "macos")]
-    crate::screen_capture::macos::window_action(&ink, if kind == "video" && !session::secondary(source.label()) { 4 } else { 5 }, None)?;
+    crate::screen_capture::macos::window_action(&ink, if kind == "video" && !session::secondary(source_label) { 4 } else { 5 }, None)?;
     screen::place_window(&ink, region)?;
     ink.set_ignore_cursor_events(kind == "video")
         .map_err(|e| e.to_string())?;
     ink.set_focusable(kind != "video")
         .map_err(|e| e.to_string())?;
-    if session::secondary(source.label()){screen::protect(&ink)?;} else {screen::hide_border(&ink);}
+    if session::secondary(source_label){screen::protect(&ink)?;} else {screen::hide_border(&ink);}
     screen::protect(&tools)?;
+    let _ = crate::floating_window::set_pixel_rects(&tools, None, 0);
     tools.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
     place_controls(&tools, &ctx, region, monitor, false)?;
-    screen::protect(&hud)?;
-    hud.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
-    place_controls(&hud, &ctx, region, monitor, false)?;
-    for w in [&ink, &tools, &hud] {
+    for w in [&ink, &tools] {
         session::emit_window(&w,"screen-editor-reset", &ctx)
             .map_err(|e| e.to_string())?;
     }
     editor.configured.store(true, Ordering::SeqCst);
-    source.set_ignore_cursor_events(false).map_err(|e|e.to_string())?;
-    screen::frozen_dim(source,Some(rect),false);
-    screen::set_frame_region(source,Some(rect))?;
-    session::emit_window(source,"screen-editor-reset",&ctx).map_err(|e|e.to_string())?;
+    if let Some(source) = source {
+        source.set_ignore_cursor_events(false).map_err(|e|e.to_string())?;
+        screen::frozen_dim(source,Some(rect),false);
+        screen::set_frame_region(source,Some(rect))?;
+        session::emit_window(source,"screen-editor-reset",&ctx).map_err(|e|e.to_string())?;
+    } else {
+        screen::update_native_backdrop(session::secondary(source_label), region);
+    }
     Ok(())
 }
 pub(crate) fn resize(app:&tauri::AppHandle,source:&tauri::WebviewWindow,id:&str,rect:Rect,region:Region,bytes:Option<Vec<u8>>) -> Result<(),String> {
@@ -667,17 +852,82 @@ pub(crate) fn resize(app:&tauri::AppHandle,source:&tauri::WebviewWindow,id:&str,
     if let Some(bytes)=bytes{*editor.image.lock().map_err(|_|"Editor ocupado")?=bytes;}
     *editor.region.lock().map_err(|_|"Editor ocupado")?=Some(region);
     *editor.context.lock().map_err(|_|"Editor ocupado")?=Some(ctx.clone());
+    screen::update_native_backdrop(session::secondary(source.label()), region);
     let ink=app.get_webview_window(&session::label(source.label(),"screen-ink")).ok_or("Editor no disponible")?;
     screen::place_window(&ink, region)?;
-    for label in ["screen-tools","screen-hud"] {
-        if let Some(window)=app.get_webview_window(&session::label(source.label(),label)){place_controls(&window,&ctx,region,monitor,editor.compact.load(Ordering::SeqCst))?;}
-    }
+    if let Some(window)=app.get_webview_window(&session::label(source.label(),"screen-tools")){place_controls(&window,&ctx,region,monitor,editor.compact.load(Ordering::SeqCst))?;}
     // The image border restores its hit-test region after the updated DOM frame.
     // Video reframing may wait for an encoder, so restore its region immediately.
     if ctx.kind=="video" {screen::set_frame_region(source,Some(rect))?;}
-    for window in [Some(ink),app.get_webview_window(&session::label(source.label(),"screen-tools")),app.get_webview_window(&session::label(source.label(),"screen-hud")),Some(source.clone())].into_iter().flatten(){
+    for window in [Some(ink),app.get_webview_window(&session::label(source.label(),"screen-tools")),Some(source.clone())].into_iter().flatten(){
         session::emit_window(&window,"screen-editor-reset",&ctx).map_err(|e|e.to_string())?;
     }
+    raise_controls(app);
+    Ok(())
+}
+#[cfg(windows)]
+pub(crate) fn native_resize_state(app: &tauri::AppHandle, source_label: &str, active: bool) {
+    let editor = session::editor(app, source_label);
+    if !editor.configured.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(ink) = app.get_webview_window(&session::label(source_label, "screen-ink")) {
+        if active {
+            let _ = ink.hide();
+        } else {
+            let _ = ink.show();
+            raise_controls(app);
+        }
+    }
+}
+#[cfg(windows)]
+pub(crate) fn resize_native_rgba(
+    app: &tauri::AppHandle,
+    source_label: &str,
+    rect: Rect,
+    region: Region,
+    raw: image::RgbaImage,
+) -> Result<(), String> {
+    let editor = session::editor(app, source_label);
+    let mut ctx = editor
+        .context
+        .lock()
+        .map_err(|_| "Editor ocupado")?
+        .clone()
+        .ok_or("Captura no disponible")?;
+    let monitor = editor
+        .monitor
+        .lock()
+        .map_err(|_| "Editor ocupado")?
+        .ok_or("Pantalla no disponible")?;
+    ctx.rect = rect;
+    ctx.width = rect.width;
+    ctx.height = rect.height;
+    ctx.hud_scale = fit_hud_scale(
+        region,
+        monitor,
+        ctx.scale,
+        app.state::<crate::storage::Store>()
+            .get::<crate::storage::Settings>("settings")?
+            .recorder_scale,
+    );
+    ctx.hud_above = hud_anchor(region, monitor, ctx.scale, ctx.hud_scale).1;
+    *editor.image.lock().map_err(|_| "Editor ocupado")? = Vec::new();
+    *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = Some(raw);
+    *editor.region.lock().map_err(|_| "Editor ocupado")? = Some(region);
+    *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
+    // The native selector has already applied the released rectangle. Posting it
+    // back here could overwrite the preview from a newer drag.
+    let ink = app
+        .get_webview_window(&session::label(source_label, "screen-ink"))
+        .ok_or("Editor no disponible")?;
+    screen::place_window(&ink, region)?;
+    let _ = ink.show();
+    if let Some(tools) = app.get_webview_window(&session::label(source_label, "screen-tools")) {
+        place_controls(&tools, &ctx, region, monitor, editor.compact.load(Ordering::SeqCst))?;
+        session::emit_window(&tools, "screen-editor-reset", &ctx).map_err(|e| e.to_string())?;
+    }
+    session::emit_window(&ink, "screen-editor-reset", &ctx).map_err(|e| e.to_string())?;
     raise_controls(app);
     Ok(())
 }
@@ -690,11 +940,18 @@ pub fn screen_editor_image(app: tauri::AppHandle, id: String) -> Result<tauri::i
     if context(&app, &id)?.kind != "image" {
         return Err("No hay una imagen activa".into());
     }
-    Ok(tauri::ipc::Response::new(session::editor(&app,&id)
-        .image
-        .lock()
-        .map_err(|_| "Editor ocupado")?
-        .clone()))
+    let editor = session::editor(&app, &id);
+    let cached = editor.image.lock().map_err(|_| "Editor ocupado")?.clone();
+    if !cached.is_empty() {
+        return Ok(tauri::ipc::Response::new(cached));
+    }
+    let raw = editor.raw_image.lock().map_err(|_| "Editor ocupado")?.clone();
+    if let Some(raw) = raw {
+        let png = crate::screen_capture::rgba_png(&raw)?;
+        *editor.image.lock().map_err(|_| "Editor ocupado")? = png.clone();
+        return Ok(tauri::ipc::Response::new(png));
+    }
+    Ok(tauri::ipc::Response::new(Vec::new()))
 }
 #[tauri::command]
 pub fn screen_editor_ready(
@@ -722,7 +979,7 @@ pub fn screen_editor_ready(
     if let Ok(mut opening)=session::editor(&app,&id).opening.lock() {
         if let Some((started,shown))=opening.as_mut() {
             if shown.insert(window.label().to_string()) {
-                let _=app.state::<crate::storage::Store>().event(&format!("Captura {}: {} visible en {} ms desde apertura del editor",ctx.kind,window.label(),started.elapsed().as_millis()));
+                let _=app.state::<crate::storage::Store>().event(&format!("Captura {}: {} mostrar solicitado a {} ms desde apertura del editor",ctx.kind,window.label(),started.elapsed().as_millis()));
             }
         }
     }
@@ -771,7 +1028,13 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
         let dock=all.get_mut(tools);
         match action.as_str() {
             "get" => {},
-            "begin" => {dock.drag_origin=Some((previous.x,previous.y));},
+            "begin" => {
+                dock.drag_origin=Some((previous.x,previous.y));
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
+            },
             "move"|"nudge" => {
                 let (dx,dy)=(x.ok_or("Movimiento incorrecto")?,y.ok_or("Movimiento incorrecto")?);
                 if !dx.is_finite()||!dy.is_finite()||dx.abs()>100_000.||dy.abs()>100_000. {return Err("Movimiento incorrecto".into());}
@@ -788,10 +1051,20 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
                 if let Some(value)=zoom {if !value.is_finite()||!(0.75..=1.5).contains(&value){return Err("Escala incorrecta".into());} dock.zoom=value;}
                 if let Some(value)=compact {dock.compact=value;dock.size=None;}
                 if let Some(value)=horizontal {dock.horizontal=value;dock.size=None;}
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
             },
             "end" => {dock.drag_origin=None;},
             "cancel" => {if let Some((x,y))=dock.drag_origin.take(){crate::capture_docks::pin(dock,Region{x,y,..previous},monitor);}},
-            "reset" => {dock.anchor=None;dock.drag_origin=None;},
+            "reset" => {
+                dock.anchor=None;dock.drag_origin=None;
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
+            },
             _=>return Err("Control desconocido".into()),
         }
         let saved=dock.clone();
@@ -817,14 +1090,15 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
             let mut prefs=store.get::<crate::capture_docks::Docks>("capture_dock_preferences").unwrap_or_default();
             *prefs.get_mut(tools)=saved.clone();store.put("capture_dock_preferences",&prefs)?;
         }
-        Ok(serde_json::json!({"zoom":saved.zoom,"compact":saved.compact,"horizontal":saved.horizontal}))
+        let edge = crate::capture_docks::edge(bounds, monitor, ctx.scale);
+        Ok(serde_json::json!({"zoom":saved.zoom,"compact":saved.compact,"horizontal":saved.horizontal,"edge":edge}))
     }).await.map_err(|e|e.to_string())?
 }
 
 // Expand only while a panel is visible; the rail stays at the same screen position.
 #[tauri::command]
 pub fn screen_tools_panel(app: tauri::AppHandle, window: tauri::WebviewWindow, id: String,
-    open: bool, compact: bool, anchor: f64, panel_height: f64) -> Result<serde_json::Value, String> {
+    open: bool, compact: bool, anchor: f64, panel_height: f64, panel_width: Option<f64>, inset: Option<f64>) -> Result<serde_json::Value, String> {
     if window.label() != session::label(&id,"screen-tools") { return Err("Vista incorrecta".into()); }
     let ctx=context(&app,&id)?;
     let editor=session::editor(&app,&id);
@@ -837,25 +1111,77 @@ pub fn screen_tools_panel(app: tauri::AppHandle, window: tauri::WebviewWindow, i
     let rail=configured_dock(&app,&ctx,region,monitor,window.label(),compact)?;
     editor.panel_open.store(open,Ordering::SeqCst);
     if !open {
+        let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
         place_controls(&window,&ctx,region,monitor,compact)?;
         return Ok(serde_json::json!({"railX":4,"railY":4,"menuX":0,"menuY":0}));
     }
     if !anchor.is_finite() || !panel_height.is_finite() { return Err("Posicion incorrecta".into()); }
-    let gap=pixels(10.,ctx.scale) as i32;
-    let width=pixels(292.,ctx.scale).min(monitor.width.saturating_sub(2*gap as u32));
-    let height=pixels(panel_height.clamp(100.,380.),ctx.scale).min(monitor.height.saturating_sub(2*gap as u32));
-    let right=rail.x+rail.width as i32+gap;
-    let menu_x=if right+width as i32+gap<=monitor.x+monitor.width as i32 { right } else { rail.x-width as i32-gap };
-    let menu_x=fit_start(menu_x,monitor.x,monitor.width,width,gap);
-    let horizontal=editor.docks.lock().map_err(|_|"Controles ocupados")?.tools.horizontal;
-    let menu_x=if horizontal {fit_start(rail.x,monitor.x,monitor.width,width,gap)}else{menu_x};
-    let menu_y=if horizontal {
-        let below=rail.y+rail.height as i32+gap;
-        fit_start(if below+height as i32<=monitor.y+monitor.height as i32-gap {below}else{rail.y-height as i32-gap},monitor.y,monitor.height,height,gap)
-    } else {fit_start(rail.y+(anchor.clamp(0.,442.)*ctx.scale).round() as i32-height as i32/2,monitor.y,monitor.height,height,gap)};
-    let x=rail.x.min(menu_x);let y=rail.y.min(menu_y);
-    screen::place_window(&window,Region{x,y,width:((rail.x+rail.width as i32).max(menu_x+width as i32)-x) as u32,height:((rail.y+rail.height as i32).max(menu_y+height as i32)-y) as u32,..Default::default()})?;
-    Ok(serde_json::json!({"railX":(rail.x-x) as f64/ctx.scale+4.,"railY":(rail.y-y) as f64/ctx.scale+4.,"menuX":(menu_x-x) as f64/ctx.scale+4.,"menuY":(menu_y-y) as f64/ctx.scale+4.}))
+    let pad = pixels(4., ctx.scale) as i32;
+    let gap = pixels(6., ctx.scale) as i32;
+    let dock_x = rail.x + pad;
+    let dock_y = rail.y + pad;
+    let dock_w = rail.width.saturating_sub((2 * pad) as u32).max(1);
+    let dock_h = rail.height.saturating_sub((2 * pad) as u32).max(1);
+    let width = pixels(panel_width.unwrap_or(228.).clamp(140., 280.), ctx.scale).min(monitor.width.saturating_sub((2 * pad) as u32));
+    let height = pixels(panel_height.clamp(72., 360.), ctx.scale).min(monitor.height.saturating_sub((2 * pad) as u32));
+    let inset_px = pixels(inset.unwrap_or(0.).clamp(0., 96.), ctx.scale) as i32;
+    let dock_edge = crate::capture_docks::edge(rail, monitor, ctx.scale);
+    let is_horizontal = matches!(dock_edge, "bottom" | "top");
+    let (menu_x, menu_y, side) = if is_horizontal {
+        let centered_x = dock_x + (anchor.clamp(0., 700.) * ctx.scale).round() as i32 - width as i32 / 2;
+        let mx = fit_start(centered_x, monitor.x, monitor.width, width, pad);
+        let prefer_above = dock_edge == "bottom";
+        let above = dock_y + inset_px - height as i32 - gap;
+        let below = dock_y + dock_h as i32 - inset_px + gap;
+        let (my, s) = if prefer_above {
+            if above >= monitor.y + pad { (above, "above") } else { (dock_y + dock_h as i32 + gap, "below") }
+        } else if below + height as i32 <= monitor.y + monitor.height as i32 - pad {
+            (below, "below")
+        } else {
+            (dock_y - height as i32 - gap, "above")
+        };
+        (mx, fit_start(my, monitor.y, monitor.height, height, pad), s)
+    } else {
+        let prefer_right = dock_edge == "left";
+        let right = dock_x + dock_w as i32 - inset_px + gap;
+        let left = dock_x + inset_px - width as i32 - gap;
+        let (mx, s) = if prefer_right {
+            if right + width as i32 <= monitor.x + monitor.width as i32 - pad { (right, "right") } else { (dock_x - width as i32 - gap, "left") }
+        } else if left >= monitor.x + pad {
+            (left, "left")
+        } else {
+            (dock_x + dock_w as i32 + gap, "right")
+        };
+        let centered_y = dock_y + (anchor.clamp(0., 700.) * ctx.scale).round() as i32 - height as i32 / 2;
+        (fit_start(mx, monitor.x, monitor.width, width, pad), fit_start(centered_y, monitor.y, monitor.height, height, pad), s)
+    };
+    let win_x = dock_x.min(menu_x) - pad;
+    let win_y = dock_y.min(menu_y) - pad;
+    let win_r = (dock_x + dock_w as i32).max(menu_x + width as i32) + pad;
+    let win_b = (dock_y + dock_h as i32).max(menu_y + height as i32) + pad;
+    screen::place_window(&window, Region { x: win_x, y: win_y, width: (win_r - win_x).max(1) as u32, height: (win_b - win_y).max(1) as u32, ..Default::default() })?;
+    // Clip hit-testing strictly to the dock + open popover so transparent dead space never blocks clicks.
+    let hit_pad = pixels(4., ctx.scale) as i32;
+    let dock_rect = (
+        (dock_x - win_x - hit_pad).max(0),
+        (dock_y - win_y - hit_pad).max(0),
+        dock_x - win_x + dock_w as i32 + hit_pad,
+        dock_y - win_y + dock_h as i32 + hit_pad,
+    );
+    let menu_rect = (
+        (menu_x - win_x - hit_pad).max(0),
+        (menu_y - win_y - hit_pad).max(0),
+        menu_x - win_x + width as i32 + hit_pad,
+        menu_y - win_y + height as i32 + hit_pad,
+    );
+    let _ = crate::floating_window::set_pixel_rects(&window, Some(&[dock_rect, menu_rect]), pixels(16., ctx.scale) as i32);
+    Ok(serde_json::json!({
+        "railX": (dock_x - win_x) as f64 / ctx.scale,
+        "railY": (dock_y - win_y) as f64 / ctx.scale,
+        "menuX": (menu_x - win_x) as f64 / ctx.scale,
+        "menuY": (menu_y - win_y) as f64 / ctx.scale,
+        "side": side
+    }))
 }
 
 #[tauri::command]
@@ -866,7 +1192,7 @@ pub fn screen_editor_action(
 ) -> Result<(), String> {
     let ctx = context(&app, &id)?;
     if ![
-        "tool", "color", "width", "undo", "redo", "clear", "delete", "copy", "save", "print",
+        "tool", "color", "width", "font", "undo", "redo", "clear", "delete", "copy", "save", "print",
         "close", "reselect",
     ]
     .contains(&action.action.as_str())
@@ -899,10 +1225,11 @@ pub fn screen_editor_action(
                 w.set_focus().map_err(|e| e.to_string())?;
             }
         }
-        // A drawing tool locks the frame: its edge ring lets clicks through so
-        // drawing near the border never grabs a handle. The pointer unlocks it.
+        // A drawing tool locks the frame so drawing near the border never grabs a handle;
+        // the pointer unlocks it. The frame disables its own handles: making the window
+        // click-through adds WS_EX_LAYERED, which turns the WebView2 ring white.
         if let Some(selector) = app.get_webview_window(&ctx.source_label) {
-            selector.set_ignore_cursor_events(tool != "pointer")
+            session::emit_window(&selector, "screen-frame-locked", tool != "pointer")
                 .map_err(|e| e.to_string())?;
         }
         raise_controls(&app);
@@ -925,14 +1252,12 @@ pub fn screen_editor_feedback(
         .feedback
         .lock()
         .map_err(|_| "Editor ocupado")? = feedback.clone();
-    for label in ["screen-tools", "screen-hud"] {
-        app.emit_to(
-            session::label(&id,label),
-            "screen-editor-feedback",
-            serde_json::json!({"id":id,"feedback":feedback}),
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    app.emit_to(
+        session::label(&id,"screen-tools"),
+        "screen-editor-feedback",
+        serde_json::json!({"id":id,"feedback":feedback}),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 #[tauri::command]
@@ -992,8 +1317,18 @@ pub async fn screen_image_export(
             return Err("Imagen no disponible".into());
         }
         let started=Instant::now();
-        let bytes=if bytes.is_empty() {session::editor(&app,&id).image.lock().map_err(|_|"Editor ocupado")?.clone()}else{bytes};
-        let rgba=crate::screen_capture::rounded_image(&bytes,ctx.scale)?;
+        let rgba = if bytes.is_empty() {
+            let editor = session::editor(&app, &id);
+            let raw = editor.raw_image.lock().map_err(|_| "Editor ocupado")?.clone();
+            if let Some(raw) = raw {
+                crate::screen_capture::round_rgba(raw, ctx.scale)?
+            } else {
+                let stored = editor.image.lock().map_err(|_| "Editor ocupado")?.clone();
+                crate::screen_capture::rounded_image(&stored, ctx.scale)?
+            }
+        } else {
+            crate::screen_capture::rounded_image(&bytes, ctx.scale)?
+        };
         if rgba.width() > 8192 || rgba.height() > 8192 {
             return Err("Imagen demasiado grande".into());
         }
@@ -1188,10 +1523,8 @@ mod tests {
                     assert!(result.x>=monitor.x&&result.y>=monitor.y);
                     assert!(result.x+result.width as i32<=monitor.x+monitor.width as i32);
                     assert!(result.y+result.height as i32<=monitor.y+monitor.height as i32);
-                    if horizontal {
-                        assert_eq!(result.y,monitor.y+pixels(10.,scale) as i32);
-                        assert!((result.x+result.width as i32/2-(monitor.x+960)).abs()<=1);
-                    }else{assert!((result.y+result.height as i32/2-(monitor.y+540)).abs()<=1);}
+                    assert_eq!(result.y,monitor.y+monitor.height as i32-result.height as i32-pixels(16.,scale) as i32);
+                    assert!((result.x+result.width as i32/2-(monitor.x+960)).abs()<=1);
                 }
             }
         }
