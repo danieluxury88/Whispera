@@ -219,8 +219,8 @@ try {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command,args) => {
       if (command === 'tray_menu_state') return {
-        version:'0.3.0',phase:'idle',videoBusy:false,update:null,theme:'plum',background:'',
-        shortcuts:{recorder:[],video:[],capture:[],library:[]},
+        version:'0.3.0-readaloud.15',phase:'idle',videoBusy:false,readerAvailable:true,update:null,theme:'plum',background:'',
+        shortcuts:{recorder:[],video:[],capture:[],reader:[],library:[]},
       };
       return invoke(command,args);
     };
