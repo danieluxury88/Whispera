@@ -439,11 +439,10 @@ fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(
     let dictation: Settings = store.get("settings")?;
     let voice_key = crate::shortcuts::parse(&dictation.hotkey)?;
     let reader_key = crate::shortcuts::parse(&dictation.reader_hotkey)?;
-    let reader_terminal_key = crate::shortcuts::parse(&dictation.reader_terminal_hotkey)?;
     let library_key = crate::shortcuts::parse(&crate::library::hotkey(&app))?;
     let replay_hotkey = crate::replay::hotkey(&app);
     let replay_key = if replay_hotkey.is_empty() { None } else { Some(crate::shortcuts::parse(&replay_hotkey)?) };
-    let all = [key, image_key, voice_key, reader_key, reader_terminal_key, library_key];
+    let all = [key, image_key, voice_key, reader_key, library_key];
     if all.iter().enumerate().any(|(index, item)| all[..index].contains(item))
         || replay_key.is_some_and(|item| all.contains(&item))
     {

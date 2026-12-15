@@ -35,8 +35,6 @@ pub struct Settings {
     pub local_model: String,
     /// Global shortcut that reads the currently selected text through Windows UI Automation.
     pub reader_hotkey: String,
-    /// Alternate global shortcut for reading selected text in terminals.
-    pub reader_terminal_hotkey: String,
     /// Preferred Windows voice ID for local read-aloud.
     pub reader_voice: String,
     /// Local read-aloud rate adjustment, from -10 to 10.
@@ -69,7 +67,6 @@ impl Default for Settings {
             transcription_engine: "groq".into(),
             local_model: "parakeet-v3".into(),
             reader_hotkey: "Control+Shift+R".into(),
-            reader_terminal_hotkey: "Control+Shift+Alt+R".into(),
             reader_voice: String::new(),
             reader_rate: 0,
         }
@@ -130,8 +127,7 @@ impl Settings {
         if self.hotkey.trim().is_empty() || self.hotkey.len() > 80 {
             return Err("Atajo invalido".into());
         }
-        if self.reader_hotkey.trim().is_empty() || self.reader_hotkey.len() > 80
-            || self.reader_terminal_hotkey.trim().is_empty() || self.reader_terminal_hotkey.len() > 80 {
+        if self.reader_hotkey.trim().is_empty() || self.reader_hotkey.len() > 80 {
             return Err("Atajo de lectura no válido".into());
         }
         if self.reader_voice.len() > 300 || !(-10..=10).contains(&self.reader_rate) {

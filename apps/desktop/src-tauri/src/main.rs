@@ -130,7 +130,7 @@ fn save_settings(
     let replay_key = replay::hotkey(&app);
     let mut values = vec![settings.hotkey.as_str(), video.hotkey.as_str(), video.image_hotkey.as_str(), library_key.as_str(), replay_key.as_str()];
     if cfg!(windows) {
-        values.extend([settings.reader_hotkey.as_str(), settings.reader_terminal_hotkey.as_str()]);
+        values.push(settings.reader_hotkey.as_str());
     }
     let keys = values.into_iter().filter(|value| !value.is_empty())
         .filter_map(|value| shortcuts::parse(value).ok()).collect::<Vec<_>>();
@@ -142,9 +142,6 @@ fn save_settings(
     shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
     if old.reader_hotkey != settings.reader_hotkey {
         shortcuts::update(&app, &old.reader_hotkey, &settings.reader_hotkey)?;
-    }
-    if old.reader_terminal_hotkey != settings.reader_terminal_hotkey {
-        shortcuts::update(&app, &old.reader_terminal_hotkey, &settings.reader_terminal_hotkey)?;
     }
     store.put("settings", &settings)?;
     local_asr::preload(&settings);
@@ -509,8 +506,8 @@ fn main() {
                             Ok(value) => value,
                             Err(_) => return,
                         };
-                        if [&settings.reader_hotkey, &settings.reader_terminal_hotkey].iter()
-                            .any(|value| shortcuts::parse(value).is_ok_and(|key| key == *shortcut))
+                        if shortcuts::parse(&settings.reader_hotkey)
+                            .is_ok_and(|key| key == *shortcut)
                         {
                             tauri::async_runtime::spawn_blocking(move || {
                                 if let Err(error) = reader::read_selected(&app) {
@@ -623,11 +620,6 @@ fn main() {
             if cfg!(windows) {
                 if let Err(e) = shortcuts::register(app.handle(), &settings.reader_hotkey) {
                     let _ = app.state::<Store>().event(&e);
-                }
-                if settings.reader_terminal_hotkey != settings.reader_hotkey {
-                    if let Err(e) = shortcuts::register(app.handle(), &settings.reader_terminal_hotkey) {
-                        let _ = app.state::<Store>().event(&e);
-                    }
                 }
             }
             let video: screen::Preferences = app

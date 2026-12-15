@@ -138,7 +138,6 @@ pub fn tray_menu_state(app: tauri::AppHandle) -> serde_json::Value {
             "video": shortcut_keys(&screen.hotkey),
             "capture": shortcut_keys(&screen.image_hotkey),
             "reader": shortcut_keys(&settings.reader_hotkey),
-            "readerTerminal": shortcut_keys(&settings.reader_terminal_hotkey),
             "library": shortcut_keys(&crate::library::hotkey(&app)),
         },
     })

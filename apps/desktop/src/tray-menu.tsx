@@ -11,12 +11,12 @@ import "./tray-menu.css";
 type Keys = string[];
 type State = {
   version: string; phase: string; videoBusy: boolean; update: string | null; theme: string; background: string;
-  readerAvailable: boolean; shortcuts: { recorder: Keys; video: Keys; capture: Keys; reader: Keys; readerTerminal: Keys; library: Keys };
+  readerAvailable: boolean; shortcuts: { recorder: Keys; video: Keys; capture: Keys; reader: Keys; library: Keys };
 };
 const native = "__TAURI_INTERNALS__" in window;
 const preview: State = {
   version: "0.2.35", phase: "idle", videoBusy: false, readerAvailable: true, update: null, theme: "plum", background: "",
-  shortcuts: { recorder: ["Ctrl", "Shift", "Espacio"], video: ["Alt", "X"], capture: ["Alt", "A"], reader: ["Ctrl", "⇧", "Alt", "R"], readerTerminal: ["Ctrl", "⇧", "R"], library: ["Alt", "C"] },
+  shortcuts: { recorder: ["Ctrl", "Shift", "Espacio"], video: ["Alt", "X"], capture: ["Alt", "A"], reader: ["Ctrl", "Shift", "R"], library: ["Alt", "C"] },
 };
 
 function Keycaps({ keys, compact }: { keys: Keys; compact?: boolean }) {
@@ -92,7 +92,7 @@ function TrayMenu() {
         <button className="tm-tile" data-item data-live={state.phase === "recording"} onClick={() => run("recorder")}><span className="tm-tile-icon"><Mic size={20} strokeWidth={1.5} /></span><span className="tm-tile-label">Dictado</span><Keycaps compact keys={state.shortcuts.recorder} /></button>
         <button className="tm-tile" data-item data-live={state.videoBusy} onClick={() => run("screen")}><span className="tm-tile-icon"><Video size={20} strokeWidth={1.5} /></span><span className="tm-tile-label">Video</span><Keycaps compact keys={state.shortcuts.video} /></button>
         <button className="tm-tile" data-item onClick={() => run("screenshot")}><span className="tm-tile-icon"><ScanLine size={20} strokeWidth={1.5} /></span><span className="tm-tile-label">Captura</span><Keycaps compact keys={state.shortcuts.capture} /></button>
-        <button className="tm-tile" data-item disabled={!state.readerAvailable} onClick={() => run("reader")}><span className="tm-tile-icon"><Headphones size={20} strokeWidth={1.5} /></span><span className="tm-tile-label">Lectura</span><Keycaps compact keys={state.shortcuts.reader} /><Keycaps compact keys={state.shortcuts.readerTerminal} /></button>
+        <button className="tm-tile" data-item disabled={!state.readerAvailable} onClick={() => run("reader")}><span className="tm-tile-icon"><Headphones size={20} strokeWidth={1.5} /></span><span className="tm-tile-label">Lectura</span><Keycaps compact keys={state.shortcuts.reader} /></button>
       </div>
       <div className="tm-group">
         <Row icon={<ClipboardList size={16} strokeWidth={1.5} />} label="Portapapeles" keys={state.shortcuts.library} action="library" run={run} />

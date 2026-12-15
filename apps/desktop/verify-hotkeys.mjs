@@ -8,6 +8,12 @@ try {
   await page.addInitScript(installNativeMock,{});
   await page.goto((process.env.WHISPERA_TEST_URL || 'http://127.0.0.1:5190') + '/');
   await page.getByRole('button',{name:'Atajos',exact:true}).click();
+  assert.equal(await page.locator('#shortcut-readerTerminal').count(),0,'Reading has one shortcut in settings');
+  const reader=page.locator('#shortcut-reader');await reader.click();
+  await page.waitForFunction(()=>document.querySelector('#shortcut-reader').parentElement.dataset.listening==='true');
+  await page.keyboard.press('Control+Alt+KeyR');await page.keyboard.press('Tab');
+  await page.waitForFunction(()=>window.readerShortcut==='Control+Alt+KeyR');
+  assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='save_all_shortcuts'&&c.args.reader==='Control+Alt+KeyR'&&!('readerTerminal' in c.args))));
   const video=page.locator('#shortcut-video'),image=page.locator('#shortcut-image');
   await video.click();await page.locator('.hotkey-field[data-listening="true"]').waitFor();
   await page.keyboard.down('Alt');assert.equal(await video.inputValue(),'Alt + …');

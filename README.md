@@ -89,7 +89,7 @@ En los dos motores:
 | Video por región | MP4/H.264 a 30 FPS, audio de la PC y/o micrófono, doble Esc para terminar |
 | Replay | Guarda los últimos segundos de la pantalla, apagado por defecto |
 | Uso de IA | Consulta cuotas de ChatGPT/Codex y Claude en Windows; no guarda conversaciones ni historial de consumo |
-| Atajos | Lectura del texto seleccionado con `Ctrl+Shift+R` o `Ctrl+Shift+Alt+R`, además de dictado, imagen, video y portapapeles |
+| Atajos | Lectura del texto seleccionado con `Ctrl+Shift+R`, además de dictado, imagen, video y portapapeles |
 | Inicio con Windows | Arranca oculto en la bandeja |
 | Recuperación | Audio guardado de a poco y reintentos por fragmento |
 
